@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { AI_STATUS } from "../constants/ai-status";
-import { DEFAULT_VISIT_MINUTES, PIN_BOUNDS } from "../constants/booking";
+import {
+  AUTO_REJECT_REASON,
+  DEFAULT_VISIT_MINUTES,
+  PIN_BOUNDS,
+} from "../constants/booking";
 import { CATEGORY_NAMES, type CategoryName } from "../constants/categories";
 import { ITEM_SOURCE } from "../constants/item-source";
 import { PHOTO_KIND } from "../constants/photo-kind";
@@ -119,6 +123,10 @@ const request = z
     priceStatus: documented(z.enum(PRICE_STATUS), {
       description:
         "none → proposed → accepted or declined. A revision on a job in progress goes back to proposed.",
+    }),
+    rejectReason: documented(z.enum(AUTO_REJECT_REASON).nullable(), {
+      description:
+        "SLOT_TAKEN when the provider quoted another request at an overlapping time and this one was rejected automatically: pick another time. null for every other request, including one the provider rejected.",
     }),
     paidAt: wallClock.nullable(),
     createdAt: wallClock,
@@ -770,7 +778,7 @@ export const requestsPaths: Paths = {
       summary: "Propose a new start for a visit",
       description: whoCanCall(
         "the request's customer or provider",
-        "For a scheduled visit while the job is scheduled or in progress; one open proposal per visit. A customer's time must fit the provider's working hours. The visit keeps its length; the other party accepts or declines."
+        "For a scheduled visit while the job is scheduled or in progress; one open proposal per visit. A customer's time must fit the provider's working hours. The visit keeps its length; the other party accepts or declines. 409 CUSTOMER_TIME_CONFLICT when the time overlaps the customer's other pending request or booked visit, with any provider: error.details.requestId for the customer, no details for the provider."
       ),
       parameters: VISIT_IDS,
       requestBody: jsonBody(proposeRescheduleSchema, {
@@ -792,7 +800,7 @@ export const requestsPaths: Paths = {
       "acceptReschedule",
       "Accept a proposed new start",
       "the other party (not the proposer)",
-      "Moves the visit; a time that has passed, or a slot that is taken, is a 409."
+      "Moves the visit; a time that has passed, or a slot that is taken, is a 409 (CONFLICT). 409 CUSTOMER_TIME_CONFLICT when the customer has since booked another request at that time: error.details.requestId for the customer, no details for the provider."
     ),
   },
   "/requests/{id}/visits/{visitId}/reschedule/decline": {

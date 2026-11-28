@@ -7,6 +7,7 @@ import {
 import { VISIT_STATUS } from "../constants/visit-status";
 import {
   ConflictError,
+  ERROR_CODE,
   ForbiddenError,
   InvalidTransitionError,
   ValidationError,
@@ -15,6 +16,7 @@ import {
   assertRescheduleAction,
   assertCanAddFollowUp,
   assertStartNotTooEarly,
+  customerClashRefusal,
   type FollowUpCheck,
   RESCHEDULE_ACTION,
   type RescheduleCheck,
@@ -309,4 +311,20 @@ test("start: the booked day is the wall-clock day, not a shifted one", () => {
     () => assertStartNotTooEarly(at("2026-10-18T23:30"), NOW),
     /booked for Sunday 18 October;/
   );
+});
+
+// customerClashRefusal: who learns which of the customer's bookings clashes.
+test("a customer's clash names their own request", () => {
+  const error = customerClashRefusal(REQUEST_ACTOR_ROLE.CUSTOMER, "r1");
+  assert.ok(error instanceof ConflictError);
+  assert.equal(error.code, ERROR_CODE.CUSTOMER_TIME_CONFLICT);
+  assert.deepEqual(error.details, { requestId: "r1" });
+});
+
+test("the provider learns of a clash, but not which request", () => {
+  const error = customerClashRefusal(REQUEST_ACTOR_ROLE.PROVIDER, "r1");
+  assert.ok(error instanceof ConflictError);
+  assert.equal(error.code, ERROR_CODE.CUSTOMER_TIME_CONFLICT);
+  assert.equal(error.message, "The customer has another booking at that time.");
+  assert.equal(error.details, null);
 });

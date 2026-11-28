@@ -143,7 +143,9 @@ visit. A pending request with no quote out holds nothing: two customers may both
   overlapping time with no quote out (`none` or `declined`): a `request_auto_rejected`
   event each, actor the provider, public details `reason` only. A revised quote on an
   `in_progress` job holds nothing new.
-- **Declining** releases the time; auto-rejected requests stay rejected and rebook.
+- **Declining** releases the time; auto-rejected requests stay rejected and rebook. Every
+  request response carries `rejectReason`: `SLOT_TAKEN` when a `request_auto_rejected`
+  event exists for it, else null (a provider's reject included). Derived, no column.
 - **Changing the requested start** (`POST /requests/:id/requested-start`, `pending` only):
   a future time that fits the provider's working hours for
   `COALESCE(estimated_duration_minutes, 60)` (400 otherwise), checked like a booking with
@@ -227,7 +229,13 @@ One open proposal per visit (`chk_visits_proposal`, migration 006, which also li
 to `scheduled` visits; starting or cancelling a visit clears it). A customer's time must
 fit the provider's working hours (`fitsWorkingHours`); the provider's need not. Accepting
 keeps the visit's length, refuses a time that has passed (409), and runs the same
-`reserveSlot` as quote acceptance. The rules are `assertRescheduleAction`
+`reserveSlot` as quote acceptance. Proposing and accepting also refuse a time on the
+customer's own other booking, with any provider (`findCustomerTimeConflict`, this request
+excluded): 409 `CUSTOMER_TIME_CONFLICT`, with `details.requestId` only when the customer is
+acting (`customerClashRefusal`); the provider is told only that the customer has another
+booking. Propose checks without a lock (advice); accept checks under the locks, so an older
+proposal that has since become a clash is refused. A follow-up visit (provider-only) does
+not check the customer. The rules are `assertRescheduleAction`
 (`libraries/visit-rules.ts`).
 
 Visits are the source of truth for appointment times. `requests.requested_start` keeps the
@@ -547,10 +555,12 @@ in one transaction.
 
 **Lock order.** Intake session → customer (`users`) → provider → request rows (the
 request itself, then auto-reject candidates by id). Quote acceptance: provider → request.
-Reschedule accept and add-follow-up keep request row → provider (the cancel order, see
-below). There is no cycle: the paths that lock the provider first touch only `pending`
-rows after it, and those that lock a request first lock only `scheduled` or
-`in_progress` rows. One residual: a provider who is also some customer's customer has
+Reschedule accept: request row → customer (`users`) → provider; add-follow-up: request
+row → provider (the cancel order, see below). There is no cycle: the paths that lock the
+customer or the provider first (create, retime, quote, quote accept) touch only `pending`
+rows after them, and those that lock a request first lock only `scheduled` or
+`in_progress` rows, so nothing holding a customer or provider lock ever waits on a row a
+reschedule accept holds. One residual: a provider who is also some customer's customer has
 one `users` row in both roles, and a `job_events` insert takes a shared foreign-key lock
 on its actor's row, so a long chain of bookings and quotes across several accounts can
 deadlock; InnoDB detects it and `withTransaction` maps it to 409.

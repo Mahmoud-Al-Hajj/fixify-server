@@ -11,7 +11,12 @@ import {
   type RequestActorRole,
   type RequestStatus,
 } from "../constants/request-status";
-import { DEFAULT_VISIT_MINUTES } from "../constants/booking";
+import {
+  AUTO_REJECT_REASON,
+  DEFAULT_VISIT_MINUTES,
+  type AutoRejectReason,
+} from "../constants/booking";
+import { JOB_EVENT_TYPE } from "../constants/job-event-type";
 import { OPEN_VISIT_STATUSES } from "../constants/visit-status";
 import { ConflictError, ERROR_CODE } from "../constants/errors";
 import type { ServiceType } from "../constants/service-type";
@@ -47,6 +52,9 @@ export interface Request {
   // A revised quote awaiting the customer while the job is in progress.
   revisedPrice: string | null;
   priceStatus: PriceStatus;
+  // SLOT_TAKEN when the provider's quote on another request rejected this one
+  // (a request_auto_rejected event exists); null otherwise.
+  rejectReason: AutoRejectReason | null;
   paidAt: string | null;
   createdAt: string;
   respondedAt: string | null;
@@ -73,21 +81,28 @@ interface RequestRow extends RowDataPacket {
   price: string | null;
   revised_price: string | null;
   price_status: string;
+  auto_rejected: number;
   paid_at: string | null;
   created_at: string;
   responded_at: string | null;
   completed_at: string | null;
 }
 
-// provider_phone is looked up by primary key for each row.
+// provider_phone is looked up by primary key for each row. auto_rejected
+// takes the first parameter of every query that uses these columns
+// (REQUEST_COLUMNS_PARAMS); served by idx_events_request_time.
 const REQUEST_COLUMNS = `
   id, customer_id, provider_id,
   (SELECT phone FROM users WHERE users.id = requests.provider_id) AS provider_phone,
+  EXISTS (SELECT 1 FROM job_events e
+          WHERE e.request_id = requests.id AND e.event_type = ?) AS auto_rejected,
   category_id, intake_session_id,
   service_type, description, address_text, latitude, longitude, address_details,
   requested_start, estimated_duration_minutes, is_urgent, status, price, revised_price, price_status,
   paid_at, created_at, responded_at, completed_at
 `;
+
+const REQUEST_COLUMNS_PARAMS = [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED];
 
 function mapRow(row: RequestRow): Request {
   return {
@@ -110,6 +125,7 @@ function mapRow(row: RequestRow): Request {
     price: row.price,
     revisedPrice: row.revised_price,
     priceStatus: row.price_status as PriceStatus,
+    rejectReason: row.auto_rejected ? AUTO_REJECT_REASON.SLOT_TAKEN : null,
     paidAt: formatMysqlDateTime(row.paid_at),
     createdAt: formatMysqlDateTime(row.created_at),
     respondedAt: formatMysqlDateTime(row.responded_at),
@@ -650,7 +666,7 @@ export async function listQuotedPendingForProviders(
 export async function findRequestById(id: string): Promise<Request | null> {
   const [rows] = await pool.query<RequestRow[]>(
     `SELECT ${REQUEST_COLUMNS} FROM requests WHERE id = ?`,
-    [id]
+    [...REQUEST_COLUMNS_PARAMS, id]
   );
   const row = rows[0];
   return row ? mapRow(row) : null;
@@ -678,7 +694,7 @@ export async function listRequestsForCustomer(
     `SELECT ${REQUEST_COLUMNS}, ${nameColumns(REQUEST_ACTOR_ROLE.CUSTOMER)}
      FROM requests
      WHERE customer_id = ? ORDER BY created_at DESC`,
-    [customerId]
+    [...REQUEST_COLUMNS_PARAMS, customerId]
   );
   return rows.map((row) => ({ ...mapRow(row), ...mapNames(row) }));
 }
@@ -690,7 +706,7 @@ export async function listRequestsForProvider(
     `SELECT ${REQUEST_COLUMNS}, ${nameColumns(REQUEST_ACTOR_ROLE.PROVIDER)}
      FROM requests
      WHERE provider_id = ? ORDER BY created_at DESC`,
-    [providerId]
+    [...REQUEST_COLUMNS_PARAMS, providerId]
   );
   return rows.map((row) => ({ ...mapRow(row), ...mapNames(row) }));
 }

@@ -17,7 +17,12 @@ import {
   formatWallClock,
   wallClockToDate,
 } from "../models-db/format-datetime";
-import { lockRequestForUpdate, type Request } from "../models-db/requests";
+import {
+  findCustomerTimeConflict,
+  lockRequestForUpdate,
+  type Request,
+} from "../models-db/requests";
+import { lockUserForUpdate } from "../models-db/users";
 import { JOB_EVENT_TYPE } from "../constants/job-event-type";
 import {
   REQUEST_ACTOR_ROLE,
@@ -39,6 +44,7 @@ import { reserveSlot } from "./slot-reservation";
 import {
   assertRescheduleAction,
   assertCanAddFollowUp,
+  customerClashRefusal,
   RESCHEDULE_ACTION,
   type RescheduleAction,
 } from "./visit-rules";
@@ -107,7 +113,9 @@ function checkAction(
 
 // Either party proposes a new start; the visit keeps its length. A customer's
 // time must fit the provider's working hours; the provider may choose any.
-// Overlaps are checked only at accept, under the provider lock.
+// A time on the customer's own other booking (any provider) is refused here,
+// as advice with no lock; the provider's overlaps, and the customer's again,
+// are checked at accept under the locks.
 export async function proposeReschedule(
   requestId: string,
   visitId: string,
@@ -132,6 +140,16 @@ export async function proposeReschedule(
 
   await withTransaction(async (conn) => {
     await lockRequestFirst(conn, request.id);
+    const clash = await findCustomerTimeConflict(
+      conn,
+      request.customerId,
+      start,
+      end,
+      request.id
+    );
+    if (clash !== null) {
+      throw customerClashRefusal(actorRole, clash);
+    }
     const proposed = await proposeVisitStart(conn, {
       id: visit.id,
       requestId: request.id,
@@ -157,13 +175,16 @@ export async function proposeReschedule(
 }
 
 // The other party accepts: the visit moves under the same provider lock and
-// overlap check as quote acceptance, keeping its length.
+// overlap check as quote acceptance, keeping its length, and must not land on
+// the customer's own other booking (a proposal can be older than it). Locks:
+// the request row, the customer, then the provider (CLAUDE.md
+// "Double-booking", lock order).
 export async function acceptReschedule(
   requestId: string,
   visitId: string,
   actorUserId: string
 ): Promise<RequestDetails> {
-  const { request, visit } = await loadVisitForActor(
+  const { request, actorRole, visit } = await loadVisitForActor(
     requestId,
     visitId,
     actorUserId
@@ -183,6 +204,7 @@ export async function acceptReschedule(
 
   await withTransaction(async (conn) => {
     await lockRequestFirst(conn, request.id);
+    await lockUserForUpdate(conn, request.customerId);
     await reserveSlot(conn, {
       providerId: request.providerId,
       start: proposal.start,
@@ -190,6 +212,16 @@ export async function acceptReschedule(
       excludeVisitId: visit.id,
       excludeRequestId: null,
     });
+    const clash = await findCustomerTimeConflict(
+      conn,
+      request.customerId,
+      proposal.start,
+      end,
+      request.id
+    );
+    if (clash !== null) {
+      throw customerClashRefusal(actorRole, clash);
+    }
     const moved = await moveVisitToProposedStart(conn, {
       id: visit.id,
       scheduledEnd: end,

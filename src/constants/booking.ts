@@ -21,7 +21,11 @@ export const PIN_BOUNDS = {
 
 // REQUEST_AUTO_REJECTED payload.reason: the provider quoted another request
 // at an overlapping time.
+// Also a request's rejectReason, read back from that event.
 export const AUTO_REJECT_REASON = { SLOT_TAKEN: "SLOT_TAKEN" } as const;
+
+export type AutoRejectReason =
+  (typeof AUTO_REJECT_REASON)[keyof typeof AUTO_REJECT_REASON];
 
 // REQUEST_CREATED payload.source for a booking from an intake session; a
 // search booking's event carries no payload.
