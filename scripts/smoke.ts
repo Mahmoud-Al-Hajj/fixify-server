@@ -1509,6 +1509,73 @@ async function overlapChecks(): Promise<void> {
     throw new SmokeFailure(`RT3 event is wrong: ${JSON.stringify(kept)}`);
   }
 
+  // 22. A reschedule cannot land on the customer's other booking (any
+  // provider). The customer is told which request; the provider is not.
+  const providerClash: Array<[string, unknown]> = [
+    ["error.code", ERROR_CODE.CUSTOMER_TIME_CONFLICT],
+    ["error.message", "The customer has another booking at that time."],
+    ["error.details", undefined],
+  ];
+  day = nextDay();
+  const j = await booked(alice, day, "10:00");
+  await accepted(j, alice);
+  const k = await booked(alice, day, "14:00", 60, provider2.id);
+  const jVisit = text(
+    list(
+      await step("visit of the 10:00 job (reschedule checks)", 200, () =>
+        api("GET", `/requests/${j}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const resched = `/requests/${j}/visits/${jVisit}/reschedule`;
+  const proposeAt = (token: string, time: string) =>
+    post(token, resched, { start: `${day}T${time}:00.000` });
+  await step(
+    "refused: customer proposes onto own other booking",
+    409,
+    () => proposeAt(alice, "14:00"),
+    own(k)
+  );
+  await step(
+    "refused: provider proposes onto the customer's booking",
+    409,
+    () => proposeAt(provider.token, "14:30"),
+    providerClash
+  );
+  await step("provider proposes 16:00", 200, () =>
+    proposeAt(provider.token, "16:00")
+  );
+  const k2 = await booked(alice, day, "16:00", 60, provider2.id);
+  await step(
+    "refused: customer accepts the older proposal, now a clash",
+    409,
+    () => post(alice, `${resched}/accept`),
+    own(k2)
+  );
+  await step("provider withdraws it", 200, () =>
+    post(provider.token, `${resched}/withdraw`)
+  );
+  await step("customer proposes 18:00", 200, () => proposeAt(alice, "18:00"));
+  await booked(alice, day, "18:00", 60, provider2.id);
+  await step(
+    "refused: provider accepts the older proposal, now a clash",
+    409,
+    () => post(provider.token, `${resched}/accept`),
+    providerClash
+  );
+  await step("customer withdraws it", 200, () =>
+    post(alice, `${resched}/withdraw`)
+  );
+  await step("customer proposes 12:00", 200, () => proposeAt(alice, "12:00"));
+  await step(
+    "provider accepts 12:00",
+    200,
+    () => post(provider.token, `${resched}/accept`),
+    [["request.visits.0.scheduledStart", `${day}T12:00:00.000`]]
+  );
+
   // 10. Two quotes on overlapping times at once: one wins.
   day = nextDay();
   const r1 = await booked(alice, day, "10:00");

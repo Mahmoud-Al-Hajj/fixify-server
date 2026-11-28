@@ -11,6 +11,7 @@ import {
 } from "../constants/visit-status";
 import {
   ConflictError,
+  ERROR_CODE,
   ForbiddenError,
   InvalidTransitionError,
   ValidationError,
@@ -152,4 +153,24 @@ export function assertStartNotTooEarly(scheduledStart: Date, now: Date): void {
       `This visit is booked for ${day}; propose a new time to start earlier.`
     );
   }
+}
+
+// The 409 when a time lands on the customer's own other booking (pending
+// request or open visit, any provider), for whoever is acting. The customer
+// gets the clashing request's id to open it; the provider gets no id, since
+// that request is the customer's business with someone else.
+export function customerClashRefusal(
+  actorRole: RequestActorRole,
+  clashRequestId: string
+): ConflictError {
+  return actorRole === REQUEST_ACTOR_ROLE.CUSTOMER
+    ? new ConflictError(
+        "You already have a booking at an overlapping time. Please choose another time.",
+        ERROR_CODE.CUSTOMER_TIME_CONFLICT,
+        { requestId: clashRequestId }
+      )
+    : new ConflictError(
+        "The customer has another booking at that time.",
+        ERROR_CODE.CUSTOMER_TIME_CONFLICT
+      );
 }

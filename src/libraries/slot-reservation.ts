@@ -9,6 +9,8 @@ import { lockUserForUpdate } from "../models-db/users";
 import { OPEN_VISIT_STATUSES } from "../constants/visit-status";
 import { DEFAULT_VISIT_MINUTES } from "../constants/booking";
 import { ConflictError, ERROR_CODE } from "../constants/errors";
+import { REQUEST_ACTOR_ROLE } from "../constants/request-status";
+import { customerClashRefusal } from "./visit-rules";
 
 const OVERLAP_MESSAGE =
   "That time overlaps another booking with this provider. Please choose another time.";
@@ -19,8 +21,6 @@ export const slotHeld = () =>
     "That time is held by another booking or quote with this provider. Please choose another time.",
     ERROR_CODE.SLOT_HELD
   );
-const CUSTOMER_OVERLAP_MESSAGE =
-  "You already have a booking at an overlapping time. Please choose another time.";
 
 // What holds a provider's time (CLAUDE.md "Double-booking"): an open visit,
 // or a pending request with a quote out. Plain reads: the caller holds the
@@ -126,11 +126,7 @@ export async function assertRequestTimeFree(
     input.excludeRequestId
   );
   if (clash !== null) {
-    throw new ConflictError(
-      CUSTOMER_OVERLAP_MESSAGE,
-      ERROR_CODE.CUSTOMER_TIME_CONFLICT,
-      { requestId: clash }
-    );
+    throw customerClashRefusal(REQUEST_ACTOR_ROLE.CUSTOMER, clash);
   }
   await assertProviderTimeFree(
     conn,
