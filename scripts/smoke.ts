@@ -278,17 +278,12 @@ async function journey(): Promise<void> {
       ["error.code", ERROR_CODE.AI_NOT_CONFIGURED],
     ]);
   }
-  const rana = text(
-    await step("login seed customer Rana", 200, () =>
-      api("POST", "/auth/login", null, {
-        email: "rana@demo.fixify",
-        password: "Demo1234!",
-      })
-    ),
-    "token"
-  );
+  // A second customer, fresh each run: a seed account keeps bookings from
+  // earlier runs, which could overlap this run's times (CUSTOMER_TIME_CONFLICT).
+  await step("register a second customer", 201, () => reg("other", {}));
+  const other = await login("other");
   await step("refused: another customer reads the session", 404, () =>
-    api("GET", `/intake-sessions/${sessionId}`, rana)
+    api("GET", `/intake-sessions/${sessionId}`, other)
   );
 
   // Search, slots, booking from the session.
@@ -413,7 +408,7 @@ async function journey(): Promise<void> {
     [["contentType", "image/jpeg"]]
   );
   await step("refused: another customer opens the issue card", 403, () =>
-    api("GET", req("/issue-card"), rana)
+    api("GET", req("/issue-card"), other)
   );
   const tony = text(
     await step("login seed provider Tony", 200, () =>
@@ -532,7 +527,7 @@ async function journey(): Promise<void> {
       "book another customer's job for the same time (search)",
       201,
       () =>
-        api("POST", "/requests", rana, {
+        api("POST", "/requests", other, {
           providerId,
           categoryId,
           addressText: "Hamra, smoke test",
@@ -551,7 +546,7 @@ async function journey(): Promise<void> {
   await step(
     "issue card of a job booked without the AI (customer)",
     200,
-    () => api("GET", `/requests/${clash}/issue-card`, rana),
+    () => api("GET", `/requests/${clash}/issue-card`, other),
     [
       ["issueCard.aiStatus", null],
       ["issueCard.diagnosis", null],
@@ -620,7 +615,7 @@ async function journey(): Promise<void> {
   // free, was quoted too, but its quote cannot be accepted, and the job stays
   // as it was.
   const taken = await step("refused: accept while the slot is taken", 409, () =>
-    api("POST", `/requests/${clash}/quote/accept`, rana)
+    api("POST", `/requests/${clash}/quote/accept`, other)
   );
   if (!text(taken, "error.message").endsWith("Please choose another time.")) {
     throw new SmokeFailure(`not the slot conflict: ${JSON.stringify(taken)}`);
@@ -628,7 +623,7 @@ async function journey(): Promise<void> {
   await step(
     "the second job is unchanged",
     200,
-    () => api("GET", `/requests/${clash}`, rana),
+    () => api("GET", `/requests/${clash}`, other),
     [
       ["request.status", REQUEST_STATUS.PENDING],
       ["request.priceStatus", PRICE_STATUS.PROPOSED],
@@ -650,13 +645,13 @@ async function journey(): Promise<void> {
   await step(
     "refused: a requested start in the past",
     400,
-    () => moveTo(rana, "2020-01-01T08:00:00.000"),
+    () => moveTo(other, "2020-01-01T08:00:00.000"),
     [["error.message", "requestedStart must be in the future"]]
   );
   await step(
     "refused: a requested start outside working hours",
     400,
-    () => moveTo(rana, `${firstSlot.slice(0, 10)}T22:00:00.000`),
+    () => moveTo(other, `${firstSlot.slice(0, 10)}T22:00:00.000`),
     [["error.message", "That time is outside the provider's working hours"]]
   );
   const freeStart = text(
@@ -675,7 +670,7 @@ async function journey(): Promise<void> {
   await step(
     "customer moves the second job to a free time",
     200,
-    () => moveTo(rana, freeStart),
+    () => moveTo(other, freeStart),
     [
       ["request.requestedStart", freeStart],
       ["request.priceStatus", PRICE_STATUS.PROPOSED],
@@ -685,7 +680,7 @@ async function journey(): Promise<void> {
   await step(
     "the same time again changes nothing",
     200,
-    () => moveTo(rana, freeStart),
+    () => moveTo(other, freeStart),
     [
       ["request.requestedStart", freeStart],
       ["request.priceStatus", PRICE_STATUS.PROPOSED],
@@ -694,17 +689,17 @@ async function journey(): Promise<void> {
   await step(
     "customer accepts the second job's quote",
     200,
-    () => api("POST", clashReq("/quote/accept"), rana),
+    () => api("POST", clashReq("/quote/accept"), other),
     [["request.status", REQUEST_STATUS.SCHEDULED]]
   );
   await step(
     "the second job's visit is at the new time",
     200,
-    () => api("GET", clashReq(""), rana),
+    () => api("GET", clashReq(""), other),
     [["request.visits.0.scheduledStart", freeStart]]
   );
   await step("refused: change the requested start once scheduled", 409, () =>
-    moveTo(rana, firstSlot)
+    moveTo(other, firstSlot)
   );
   const visit1 = text(list(detail, "request.visits")[0], "id");
   const newStart = text(
@@ -929,7 +924,7 @@ async function journey(): Promise<void> {
     api("POST", `/notifications/${text(own, "id")}/read`, provider)
   );
   await step("refused: another customer opens the notification", 404, () =>
-    api("POST", `/notifications/${opened}/read`, rana)
+    api("POST", `/notifications/${opened}/read`, other)
   );
   await step("refused: opening an unknown notification", 404, () =>
     api("POST", `/notifications/${randomUUID()}/read`, provider)
@@ -985,42 +980,65 @@ async function overlapChecks(): Promise<void> {
   const provider = await register("provider", {
     becomeProvider: { categoryIds: [categoryId] },
   });
+  // A second provider, for a customer's bookings with two providers.
+  const provider2 = await register("provider2", {
+    becomeProvider: { categoryIds: [categoryId] },
+  });
   const alice = (await register("alice", {})).token;
   const bob = (await register("bob", {})).token;
-  await step("overlap: provider profile", 200, () =>
-    api("PATCH", "/providers/me", provider.token, {
-      bio: "Overlap-test plumber",
-      area: AREA,
-      isAccepting: true,
-    })
-  );
-  await step("overlap: provider working hours (07:00-21:00)", 200, () =>
-    api("PUT", "/providers/me/availability", provider.token, {
-      availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
-        weekday,
-        startTime: "07:00",
-        endTime: "21:00",
-      })),
-    })
-  );
+  for (const [who, p] of [
+    ["provider", provider],
+    ["provider2", provider2],
+  ] as const) {
+    await step(`overlap: ${who} profile`, 200, () =>
+      api("PATCH", "/providers/me", p.token, {
+        bio: "Overlap-test plumber",
+        area: AREA,
+        isAccepting: true,
+      })
+    );
+    await step(`overlap: ${who} working hours (07:00-21:00)`, 200, () =>
+      api("PUT", "/providers/me/availability", p.token, {
+        availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          startTime: "07:00",
+          endTime: "21:00",
+        })),
+      })
+    );
+  }
 
   // One day per scenario, from 10 days out (a Beirut date is never behind it).
   let dayNo = 10;
   const nextDay = () =>
     new Date(Date.now() + dayNo++ * 86_400_000).toISOString().slice(0, 10);
-  const book = (token: string, day: string, time: string, minutes = 60) =>
+  const book = (
+    token: string,
+    day: string,
+    time: string,
+    minutes = 60,
+    providerId = provider.id
+  ) =>
     api("POST", "/requests", token, {
-      providerId: provider.id,
+      providerId,
       categoryId,
       addressText: "Hamra, overlap test",
       requestedStart: `${day}T${time}:00.000`,
       description: "Overlap test job",
       estimatedDurationMinutes: minutes,
     });
-  const booked = async (token: string, day: string, time: string, m = 60) =>
+  const booked = async (
+    token: string,
+    day: string,
+    time: string,
+    m = 60,
+    providerId = provider.id
+  ) =>
     text(
-      await step(`book ${day} ${time} (${m} min)`, 201, () =>
-        book(token, day, time, m)
+      await step(
+        `book ${day} ${time} (${m} min)${providerId === provider.id ? "" : " with provider2"}`,
+        201,
+        () => book(token, day, time, m, providerId)
       ),
       "request.id"
     );
@@ -1040,53 +1058,66 @@ async function overlapChecks(): Promise<void> {
       post(token, `/requests/${id}/quote/accept`)
     );
   };
-  // Refused booking or move: TIME_OVERLAP. Refused accept: still CONFLICT.
+  // Refused booking or move: CUSTOMER_TIME_CONFLICT over the customer's own
+  // booking (with its id), else TIME_OVERLAP over the provider's open visit.
+  // Refused accept: still CONFLICT.
+  const own = (requestId: string): Array<[string, unknown]> => [
+    ["error.code", ERROR_CODE.CUSTOMER_TIME_CONFLICT],
+    ["error.details.requestId", requestId],
+  ];
   const overlap: Array<[string, unknown]> = [
     ["error.code", ERROR_CODE.TIME_OVERLAP],
   ];
   const conflict: Array<[string, unknown]> = [["error.code", "CONFLICT"]];
 
-  // 1. The same time twice.
+  // 1. The same time twice, then with another provider.
   let day = nextDay();
-  await booked(alice, day, "10:00");
+  const twice = await booked(alice, day, "10:00");
   await step(
     "refused: the exact same time again",
     409,
     () => book(alice, day, "10:00"),
-    overlap
+    own(twice)
   );
+  await step(
+    "refused: the same time with another provider",
+    409,
+    () => book(alice, day, "10:30", 60, provider2.id),
+    own(twice)
+  );
+  await booked(alice, day, "11:00", 60, provider2.id);
 
   // 2. Partial overlap at either end.
   day = nextDay();
-  await booked(alice, day, "10:00");
+  const partial = await booked(alice, day, "10:00");
   await step(
     "refused: starts inside the existing one",
     409,
     () => book(alice, day, "10:30"),
-    overlap
+    own(partial)
   );
   await step(
     "refused: ends inside the existing one",
     409,
     () => book(alice, day, "09:30"),
-    overlap
+    own(partial)
   );
 
   // 3. Fully contained, and fully containing.
   day = nextDay();
-  await booked(alice, day, "10:00", 120);
+  const long = await booked(alice, day, "10:00", 120);
   await step(
     "refused: contained in the existing one",
     409,
     () => book(alice, day, "10:30", 30),
-    overlap
+    own(long)
   );
-  await booked(alice, day, "14:00", 30);
+  const short = await booked(alice, day, "14:00", 30);
   await step(
     "refused: contains the existing one",
     409,
     () => book(alice, day, "13:00", 180),
-    overlap
+    own(short)
   );
 
   // 4. Back to back is fine.
@@ -1110,6 +1141,12 @@ async function overlapChecks(): Promise<void> {
     409,
     () => book(bob, day, "10:30"),
     overlap
+  );
+  await step(
+    "refused: another provider, over the customer's own visit",
+    409,
+    () => book(alice, day, "10:30", 60, provider2.id),
+    own(scheduled)
   );
   await step("cancel the scheduled request", 200, () =>
     post(alice, `/requests/${scheduled}/cancel`)
@@ -1138,7 +1175,7 @@ async function overlapChecks(): Promise<void> {
     "refused: move onto own pending request",
     409,
     () => moveTo(bob, second, day, "14:00"),
-    overlap
+    own(mine)
   );
   await step("move clear of it", 200, () => moveTo(bob, second, day, "15:00"));
   // A visit reschedule onto another open visit is still refused at accept.
@@ -1199,6 +1236,11 @@ async function overlapChecks(): Promise<void> {
   await race("race: same customer, overlapping slots", "201,409", [
     () => book(alice, day, "10:00"),
     () => book(alice, day, "10:30"),
+  ]);
+  day = nextDay();
+  await race("race: same customer, two providers, same time", "201,409", [
+    () => book(alice, day, "10:00"),
+    () => book(alice, day, "10:00", 60, provider2.id),
   ]);
   // Two customers may both hold a pending request for one time; the first
   // accept wins, the second gets the slot conflict.

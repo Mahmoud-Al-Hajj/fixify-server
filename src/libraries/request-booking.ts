@@ -8,7 +8,6 @@ import {
 import {
   findProviderAcceptance,
   providerAcceptsCategory,
-  lockProviderForUpdate,
 } from "../models-db/providers";
 import { insertJobEvent } from "../models-db/job-events";
 import { beirutNow } from "../models-db/format-datetime";
@@ -31,15 +30,15 @@ import {
 } from "../constants/errors";
 import { currentDiagnosis } from "./intake";
 import { buildDescription, deriveBookingFields } from "./booking-from-session";
-import { assertRequestTimeFree } from "./slot-reservation";
+import { assertRequestTimeFree, lockBookingParties } from "./slot-reservation";
 import { rereadRequest } from "./request-access";
 
 // Creating a request (POST /requests), in two shapes: from category search,
 // where the client sends the description, or from an intake session, where
 // the service type, duration, description and parts come from the session and
 // its diagnosis. Either way the request starts pending and holds no slot; the
-// time is only checked against the provider's open visits and this
-// customer's own pending requests to them (assertRequestTimeFree).
+// time is only checked against this customer's own bookings with any provider
+// and the provider's open visits (assertRequestTimeFree).
 
 export type CreateRequestInput = Omit<
   InsertRequestInput,
@@ -91,6 +90,7 @@ export async function createRequest(
   const id = randomUUID();
 
   await withTransaction(async (conn) => {
+    await lockBookingParties(conn, input.customerId, input.providerId);
     await assertRequestTimeFree(conn, {
       customerId: input.customerId,
       providerId: input.providerId,
@@ -144,8 +144,8 @@ export async function createRequestFromSession(
     }
     // Before the first plain read (readSessionFreeze), so the overlap checks
     // below see every booking committed while we waited. Lock order: session,
-    // then provider.
-    await lockProviderForUpdate(conn, input.providerId);
+    // then customer, then provider.
+    await lockBookingParties(conn, input.customerId, input.providerId);
     if ((await readSessionFreeze(conn, input.intakeSessionId)).booked) {
       throw new ConflictError(
         "This problem has already been booked; describe a new one in a new session",

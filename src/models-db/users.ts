@@ -180,3 +180,13 @@ export async function markNotificationsReadUpTo(
     [upTo, id]
   );
 }
+
+// Locks the user's row for the rest of the transaction. Booking takes it as
+// the customer before the provider lock (CLAUDE.md "Double-booking"), so two
+// bookings by one customer with different providers are serialized.
+export async function lockUserForUpdate(
+  conn: PoolConnection,
+  id: string
+): Promise<void> {
+  await conn.query(`SELECT id FROM users WHERE id = ? FOR UPDATE`, [id]);
+}

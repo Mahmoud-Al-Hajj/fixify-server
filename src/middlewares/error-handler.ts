@@ -32,9 +32,13 @@ export function errorHandler(
 ): void {
   if (err instanceof DomainError) {
     const status = STATUS_BY_ERROR.get(err.constructor) ?? 500;
-    res
-      .status(status)
-      .json({ error: { code: err.code, message: err.message } });
+    res.status(status).json({
+      error: {
+        code: err.code,
+        message: err.message,
+        ...(err.details === null ? {} : { details: err.details }),
+      },
+    });
     return;
   }
 

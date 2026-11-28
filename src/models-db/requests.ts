@@ -12,6 +12,7 @@ import {
   type RequestStatus,
 } from "../constants/request-status";
 import { DEFAULT_VISIT_MINUTES } from "../constants/booking";
+import { OPEN_VISIT_STATUSES } from "../constants/visit-status";
 import { ConflictError, ERROR_CODE } from "../constants/errors";
 import type { ServiceType } from "../constants/service-type";
 import { PRICE_STATUS, type PriceStatus } from "../constants/price-status";
@@ -425,37 +426,51 @@ export async function updateRequestedStart(
   return result.affectedRows === 1;
 }
 
-// Whether this customer already has a pending request to this provider whose
-// [requested_start, requested_start + duration) overlaps [start, end), other
-// than excludeRequestId (the request being moved). A request nobody estimated
-// counts DEFAULT_VISIT_MINUTES, as its visit would. Run it after
-// lockProviderForUpdate. Served by idx_req_customer_status.
-export async function hasOverlappingPendingRequest(
+// The end of a pending request's time, [requested_start, end): a request
+// nobody estimated counts DEFAULT_VISIT_MINUTES, as its visit would. Takes
+// DEFAULT_VISIT_MINUTES as its one parameter. A request with no requested
+// start has no time and never matches a comparison with it.
+const REQUEST_END_SQL = `DATE_ADD(requested_start, INTERVAL COALESCE(estimated_duration_minutes, ?) MINUTE)`;
+
+// One of this customer's own bookings, with any provider, whose time overlaps
+// [start, end): a pending request, or an open visit of their request. Returns
+// that request's id, or null. excludeRequestId is the request being moved.
+// Run it after lockUserForUpdate on the customer. Served by
+// idx_req_customer_status, then the fk_visits_request index for the visits.
+export async function findCustomerTimeConflict(
   conn: PoolConnection,
   customerId: string,
-  providerId: string,
   start: Date,
   end: Date,
   excludeRequestId: string | null
-): Promise<boolean> {
+): Promise<string | null> {
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT 1 FROM requests
-     WHERE customer_id = ? AND status = ? AND provider_id = ?
-       AND requested_start < ?
-       AND DATE_ADD(requested_start, INTERVAL COALESCE(estimated_duration_minutes, ?) MINUTE) > ?
-       AND NOT (id <=> ?)
+    `(SELECT id FROM requests
+      WHERE customer_id = ? AND status = ?
+        AND requested_start < ? AND ${REQUEST_END_SQL} > ?
+        AND NOT (id <=> ?))
+     UNION ALL
+     (SELECT r.id FROM visits v JOIN requests r ON r.id = v.request_id
+      WHERE r.customer_id = ? AND v.status IN (?)
+        AND v.scheduled_start < ? AND v.scheduled_end > ?
+        AND NOT (r.id <=> ?))
      LIMIT 1`,
     [
       customerId,
       REQUEST_STATUS.PENDING,
-      providerId,
       end,
       DEFAULT_VISIT_MINUTES,
       start,
       excludeRequestId,
+      customerId,
+      OPEN_VISIT_STATUSES,
+      end,
+      start,
+      excludeRequestId,
     ]
   );
-  return rows.length > 0;
+  const row = rows[0];
+  return row ? String(row.id) : null;
 }
 
 export async function findRequestById(id: string): Promise<Request | null> {

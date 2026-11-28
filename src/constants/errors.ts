@@ -1,10 +1,14 @@
 // Each class sets the HTTP status (error-handler.ts) and a default code; a
 // service may pass a more specific code for a refusal the client acts on,
-// e.g. new ConflictError(message, "SESSION_ALREADY_BOOKED").
+// e.g. new ConflictError(message, "SESSION_ALREADY_BOOKED"). details: ids the
+// client acts on, returned as error.details; only ever the caller's own.
+export type ErrorDetails = Readonly<Record<string, string>>;
+
 export abstract class DomainError extends Error {
   constructor(
     message: string,
-    readonly code: string
+    readonly code: string,
+    readonly details: ErrorDetails | null = null
   ) {
     super(message);
   }
@@ -26,8 +30,12 @@ export class ForbiddenError extends DomainError {
   }
 }
 export class ConflictError extends DomainError {
-  constructor(message: string, code = "CONFLICT") {
-    super(message, code);
+  constructor(
+    message: string,
+    code = "CONFLICT",
+    details: ErrorDetails | null = null
+  ) {
+    super(message, code, details);
   }
 }
 export class ValidationError extends DomainError {
@@ -59,6 +67,7 @@ export const ERROR_CODE = {
   SESSION_PHOTO_CAP_REACHED: "SESSION_PHOTO_CAP_REACHED",
   SESSION_HAS_NO_TEXT: "SESSION_HAS_NO_TEXT",
   TIME_OVERLAP: "TIME_OVERLAP",
+  CUSTOMER_TIME_CONFLICT: "CUSTOMER_TIME_CONFLICT",
   REQUESTED_START_PASSED: "REQUESTED_START_PASSED",
   ANALYSIS_CAP_REACHED: "ANALYSIS_CAP_REACHED",
   ANALYSIS_RATE_LIMITED: "ANALYSIS_RATE_LIMITED",

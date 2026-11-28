@@ -52,7 +52,7 @@ import {
 import { assertRequestTransition } from "./request-state-machine";
 import { fitsWorkingHours } from "./slot-rules";
 import { assertStartNotTooEarly } from "./visit-rules";
-import { assertRequestTimeFree } from "./slot-reservation";
+import { assertRequestTimeFree, lockBookingParties } from "./slot-reservation";
 import {
   loadRequestForActor,
   rereadRequest,
@@ -493,8 +493,9 @@ export async function changeRequestedStart(
   }
 
   await withTransaction(async (conn) => {
-    // Provider lock first, then the request row (the guarded UPDATE): the
-    // same order as quote acceptance.
+    // Customer, then provider, then the request row (the guarded UPDATE):
+    // after the provider, the same order as quote acceptance.
+    await lockBookingParties(conn, request.customerId, request.providerId);
     await assertRequestTimeFree(conn, {
       customerId: request.customerId,
       providerId: request.providerId,

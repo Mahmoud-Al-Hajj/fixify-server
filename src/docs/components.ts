@@ -109,7 +109,12 @@ const SPECIFIC_CODES: Record<
   [ERROR_CODE.TIME_OVERLAP]: {
     status: statusOf(ConflictError),
     meaning:
-      "Creating a request or changing its requested start: the time overlaps an open visit of the provider or your own pending request to them. Accepting a quote onto a taken slot stays CONFLICT.",
+      "Creating a request or changing its requested start: the time overlaps an open visit of the provider. Accepting a quote onto a taken slot stays CONFLICT.",
+  },
+  [ERROR_CODE.CUSTOMER_TIME_CONFLICT]: {
+    status: statusOf(ConflictError),
+    meaning:
+      "Creating a request or changing its requested start: you already have a pending request or a booked visit at an overlapping time, with any provider. error.details.requestId is that request; open it or choose another time.",
   },
   [ERROR_CODE.REQUESTED_START_PASSED]: {
     status: statusOf(ConflictError),
@@ -161,9 +166,19 @@ function codesByStatus(): Map<number, ErrorCodeDoc[]> {
 
 const errorResponseName = (status: number) => `Error${status}`;
 
+// error.details (error-handler.ts): only CUSTOMER_TIME_CONFLICT sets it.
+const customerConflictDetails = documented(
+  z.object({ requestId: z.uuid() }).optional(),
+  {
+    description:
+      "Only with CUSTOMER_TIME_CONFLICT: your own request at the overlapping time.",
+  }
+);
+
 // One response per error status, its code limited to the codes that status
 // carries anywhere in the API, each listed with what it means. Every error
-// body is { error: { code, message } } (error-handler.ts).
+// body is { error: { code, message } } (error-handler.ts), plus details on
+// CUSTOMER_TIME_CONFLICT.
 const ERROR_RESPONSES: Record<string, Response> = Object.fromEntries(
   [...codesByStatus()]
     .sort(([a], [b]) => a - b)
@@ -180,6 +195,11 @@ const ERROR_RESPONSES: Record<string, Response> = Object.fromEntries(
             message: documented(z.string(), {
               description: "For people; the client acts on code.",
             }),
+            ...(docs.some(
+              ({ code }) => code === ERROR_CODE.CUSTOMER_TIME_CONFLICT
+            )
+              ? { details: customerConflictDetails }
+              : {}),
           }),
         })
       ),
