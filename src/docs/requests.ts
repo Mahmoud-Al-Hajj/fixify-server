@@ -384,7 +384,7 @@ export const requestsPaths: Paths = {
       summary: "Book a provider",
       description: whoCanCall(
         "any signed-in user, as the customer (not with themselves)",
-        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending; nothing is reserved until the customer accepts a quote. A provider who is not accepting jobs is a 409; a session already booked is a 409.`
+        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending and holds no time until the provider quotes it. 409 CUSTOMER_TIME_CONFLICT: you already have a pending request or booked visit at an overlapping time, with any provider (error.details.requestId). 409 SLOT_HELD: the provider's open visit or another quote holds that time. A provider who is not accepting jobs is a 409; a session already booked is a 409.`
       ),
       requestBody: jsonBody(createRequestSchema, {
         shownAs: {
@@ -546,7 +546,7 @@ export const requestsPaths: Paths = {
       summary: "Propose a price",
       description: whoCanCall(
         "the assigned provider",
-        'On a pending job: the quote, with no reason. On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. "Price must be greater than 0".'
+        `On a pending job: the quote, with no reason. It holds the request's time: 409 SLOT_HELD if an open visit or another quote overlaps it, 409 REQUESTED_START_PASSED if the requested start has passed. The provider's other pending requests at an overlapping time with no quote out are rejected (event request_auto_rejected, details.reason SLOT_TAKEN). On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. "Price must be greater than 0".`
       ),
       parameters: REQUEST_ID,
       requestBody: jsonBody(proposeQuoteSchema, {

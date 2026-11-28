@@ -106,10 +106,10 @@ const SPECIFIC_CODES: Record<
     status: statusOf(ValidationError),
     meaning: "The session needs at least one customer message with text.",
   },
-  [ERROR_CODE.TIME_OVERLAP]: {
+  [ERROR_CODE.SLOT_HELD]: {
     status: statusOf(ConflictError),
     meaning:
-      "Creating a request or changing its requested start: the time overlaps an open visit of the provider. Accepting a quote onto a taken slot stays CONFLICT.",
+      "Creating a request, changing its requested start, or the provider quoting it: the time overlaps an open visit of the provider or another request they have quoted. Choose another time. Accepting a quote onto a taken slot stays CONFLICT.",
   },
   [ERROR_CODE.CUSTOMER_TIME_CONFLICT]: {
     status: statusOf(ConflictError),

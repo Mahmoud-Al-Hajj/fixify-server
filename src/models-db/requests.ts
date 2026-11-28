@@ -473,6 +473,123 @@ export async function findCustomerTimeConflict(
   return row ? String(row.id) : null;
 }
 
+// Whether another pending request of this provider with a quote out
+// (price_status proposed) overlaps [start, end): that quote holds the time.
+// excludeRequestId: the request being quoted or accepted. Run it after
+// lockProviderForUpdate. Served by idx_req_provider_status.
+export async function hasOverlappingQuotedRequest(
+  conn: PoolConnection,
+  providerId: string,
+  start: Date,
+  end: Date,
+  excludeRequestId: string | null
+): Promise<boolean> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT 1 FROM requests
+     WHERE provider_id = ? AND status = ? AND price_status = ?
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?
+       AND NOT (id <=> ?)
+     LIMIT 1`,
+    [
+      providerId,
+      REQUEST_STATUS.PENDING,
+      PRICE_STATUS.PROPOSED,
+      end,
+      DEFAULT_VISIT_MINUTES,
+      start,
+      excludeRequestId,
+    ]
+  );
+  return rows.length > 0;
+}
+
+// Quotes that never went out or were declined: the pending requests a new
+// quote on an overlapping time rejects.
+const UNQUOTED_PRICE_STATUSES = [PRICE_STATUS.NONE, PRICE_STATUS.DECLINED];
+
+// This provider's pending requests with no quote out whose time overlaps
+// [start, end), other than the request being quoted. A plain read: run it
+// after lockProviderForUpdate, so no booking or quote with this provider can
+// commit in between. Ordered by id, so concurrent writers lock rows in one
+// order. Served by idx_req_provider_status.
+export async function findAutoRejectCandidates(
+  conn: PoolConnection,
+  providerId: string,
+  start: Date,
+  end: Date,
+  excludeRequestId: string
+): Promise<string[]> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT id FROM requests
+     WHERE provider_id = ? AND status = ? AND price_status IN (?)
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?
+       AND id <> ?
+     ORDER BY id`,
+    [
+      providerId,
+      REQUEST_STATUS.PENDING,
+      UNQUOTED_PRICE_STATUSES,
+      end,
+      DEFAULT_VISIT_MINUTES,
+      start,
+      excludeRequestId,
+    ]
+  );
+  return rows.map((row) => String(row.id));
+}
+
+// Rejects one request by primary key if it is still pending with no quote
+// out; one row per call, never a range UPDATE, so it locks no other row.
+// false when it no longer qualifies (cancelled or expired meanwhile).
+export async function rejectIfUnquoted(
+  conn: PoolConnection,
+  id: string
+): Promise<boolean> {
+  const [result] = await conn.query<ResultSetHeader>(
+    `UPDATE requests
+     SET status = ?, responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP(3))
+     WHERE id = ? AND status = ? AND price_status IN (?)`,
+    [
+      REQUEST_STATUS.REJECTED,
+      id,
+      REQUEST_STATUS.PENDING,
+      UNQUOTED_PRICE_STATUSES,
+    ]
+  );
+  return result.affectedRows === 1;
+}
+
+// The times held by these providers' quotes (pending, price_status proposed)
+// that overlap [from, to), for the slot list. Beirut wall-clock strings.
+// Served by idx_req_provider_status.
+export async function listQuotedPendingForProviders(
+  providerIds: readonly string[],
+  from: Date,
+  to: Date
+): Promise<Array<{ providerId: string; start: string; end: string }>> {
+  if (providerIds.length === 0) return [];
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT provider_id, requested_start, ${REQUEST_END_SQL} AS requested_end
+     FROM requests
+     WHERE provider_id IN (?) AND status = ? AND price_status = ?
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?`,
+    [
+      DEFAULT_VISIT_MINUTES,
+      providerIds,
+      REQUEST_STATUS.PENDING,
+      PRICE_STATUS.PROPOSED,
+      to,
+      DEFAULT_VISIT_MINUTES,
+      from,
+    ]
+  );
+  return rows.map((row) => ({
+    providerId: String(row.provider_id),
+    start: formatMysqlDateTime(String(row.requested_start)),
+    end: formatMysqlDateTime(String(row.requested_end)),
+  }));
+}
+
 export async function findRequestById(id: string): Promise<Request | null> {
   const [rows] = await pool.query<RequestRow[]>(
     `SELECT ${REQUEST_COLUMNS} FROM requests WHERE id = ?`,

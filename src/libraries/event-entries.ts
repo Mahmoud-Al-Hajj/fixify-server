@@ -9,10 +9,12 @@ import {
 // the server. Exhaustive over JobEventType, so a new event type does not
 // compile until it is listed. request_created lists nothing: its intake
 // fields (intakeSessionId, aiStatusAtBooking, usedDiagnosis, partsSeeded) are
-// internal.
+// internal. request_auto_rejected keeps byRequestId internal: it is another
+// customer's request.
 export const PUBLIC_DETAILS: Record<JobEventType, readonly string[]> = {
   [JOB_EVENT_TYPE.REQUEST_CREATED]: [],
   [JOB_EVENT_TYPE.REQUEST_REJECTED]: [],
+  [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED]: ["reason"],
   [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from"],
   [JOB_EVENT_TYPE.REQUEST_EXPIRED]: [],
   [JOB_EVENT_TYPE.REQUEST_STARTED]: ["visitId"],

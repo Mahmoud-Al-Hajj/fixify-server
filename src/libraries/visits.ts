@@ -188,6 +188,7 @@ export async function acceptReschedule(
       start: proposal.start,
       end,
       excludeVisitId: visit.id,
+      excludeRequestId: null,
     });
     const moved = await moveVisitToProposedStart(conn, {
       id: visit.id,
@@ -299,6 +300,7 @@ export async function addFollowUpVisit(
       start,
       end,
       excludeVisitId: null,
+      excludeRequestId: null,
     });
     const finished = await updateVisitStatus(conn, {
       id: current.id,

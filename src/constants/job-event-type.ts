@@ -1,6 +1,10 @@
 export const JOB_EVENT_TYPE = {
   REQUEST_CREATED: "request_created",
   REQUEST_REJECTED: "request_rejected",
+  // Written when the provider quotes another request at an overlapping time:
+  // this one had no quote out, so it is rejected (actor: the provider). The
+  // payload's byRequestId is the winning request, never made public.
+  REQUEST_AUTO_REJECTED: "request_auto_rejected",
   REQUEST_CANCELLED: "request_cancelled",
   // Written by the server, with no actor and no payload: a pending request
   // whose requested start passed PENDING_EXPIRY_HOURS ago is cancelled.

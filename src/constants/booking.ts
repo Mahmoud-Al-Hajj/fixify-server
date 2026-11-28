@@ -19,6 +19,10 @@ export const PIN_BOUNDS = {
   north: 34.75,
 } as const;
 
+// REQUEST_AUTO_REJECTED payload.reason: the provider quoted another request
+// at an overlapping time.
+export const AUTO_REJECT_REASON = { SLOT_TAKEN: "SLOT_TAKEN" } as const;
+
 // REQUEST_CREATED payload.source for a booking from an intake session; a
 // search booking's event carries no payload.
 export const BOOKING_SOURCE = { INTAKE: "intake" } as const;

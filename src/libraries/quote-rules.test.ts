@@ -5,8 +5,12 @@ import {
   REQUEST_STATUS,
   type RequestStatus,
 } from "../constants/request-status";
-import { InvalidTransitionError } from "../constants/errors";
-import { assertQuoteMove } from "./quote-rules";
+import {
+  ConflictError,
+  ERROR_CODE,
+  InvalidTransitionError,
+} from "../constants/errors";
+import { assertQuoteMove, quoteHoldWindow } from "./quote-rules";
 
 interface Case {
   from: PriceStatus;
@@ -107,3 +111,56 @@ for (const { from, to } of ALLOWED_MOVES.values()) {
     });
   }
 }
+
+// quoteHoldWindow: the time a first quote holds.
+const NOW = new Date(Date.UTC(2026, 11, 1, 9, 0));
+const at = (hour: number, minute = 0) =>
+  new Date(Date.UTC(2026, 11, 1, hour, minute));
+
+test("a request with no requested start holds nothing", () => {
+  assert.equal(
+    quoteHoldWindow(
+      { requestedStart: null, estimatedDurationMinutes: 90 },
+      NOW
+    ),
+    null
+  );
+});
+
+for (const [label, start] of [
+  ["passed", at(8)],
+  ["exactly now", NOW],
+] as const) {
+  test(`a requested start that is ${label} cannot be quoted`, () => {
+    assert.throws(
+      () =>
+        quoteHoldWindow(
+          { requestedStart: start, estimatedDurationMinutes: 60 },
+          NOW
+        ),
+      (err) =>
+        err instanceof ConflictError &&
+        err.code === ERROR_CODE.REQUESTED_START_PASSED
+    );
+  });
+}
+
+test("the window uses the estimate", () => {
+  assert.deepEqual(
+    quoteHoldWindow(
+      { requestedStart: at(10), estimatedDurationMinutes: 90 },
+      NOW
+    ),
+    { start: at(10), end: at(11, 30) }
+  );
+});
+
+test("a request nobody estimated holds 60 minutes", () => {
+  assert.deepEqual(
+    quoteHoldWindow(
+      { requestedStart: at(10), estimatedDurationMinutes: null },
+      NOW
+    ),
+    { start: at(10), end: at(11) }
+  );
+});
