@@ -65,6 +65,37 @@ export function computeFreeWindows(
   return free;
 }
 
+// A time the customer already has booked: a pending request or an open
+// visit of their request.
+export interface CustomerBusyWindow extends TimeWindow {
+  requestId: string;
+}
+
+// Each slot with the customer's own booking it overlaps (a.start < b.end and
+// a.end > b.start; touching edges do not overlap): the earliest-starting
+// one, the smaller id on a tie, else null. The slot stays listed; booking it
+// would be refused with CUSTOMER_TIME_CONFLICT.
+export function markConflicts(
+  slots: readonly TimeWindow[],
+  busy: readonly CustomerBusyWindow[]
+): Array<TimeWindow & { conflictRequestId: string | null }> {
+  return slots.map((slot) => {
+    let found: CustomerBusyWindow | null = null;
+    for (const window of busy) {
+      if (window.start >= slot.end || window.end <= slot.start) continue;
+      if (
+        found === null ||
+        window.start < found.start ||
+        (window.start.getTime() === found.start.getTime() &&
+          window.requestId < found.requestId)
+      ) {
+        found = window;
+      }
+    }
+    return { ...slot, conflictRequestId: found?.requestId ?? null };
+  });
+}
+
 export const SLOT_HORIZON_DAYS = 7;
 const NOTICE_MINUTES = 120;
 const GRID_MINUTES = 30;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeFreeWindows,
   fitsWorkingHours,
+  markConflicts,
   proposeSlots,
   type TimeWindow,
 } from "./slot-rules";
@@ -225,5 +226,65 @@ test("fitsWorkingHours: no working hours, nothing fits", () => {
   assert.equal(
     fitsWorkingHours([], at("2026-09-28T09:00"), at("2026-09-28T10:00")),
     false
+  );
+});
+
+// markConflicts: each slot with the customer's own booking it overlaps.
+const SLOTS = [
+  range("2026-12-07T10:00", "2026-12-07T11:00"),
+  range("2026-12-07T14:00", "2026-12-07T15:00"),
+];
+const busyAt = (requestId: string, start: string, end: string) => ({
+  requestId,
+  ...range(start, end),
+});
+const marks = (busy: Parameters<typeof markConflicts>[1]) =>
+  markConflicts(SLOTS, busy).map((slot) => slot.conflictRequestId);
+
+test("markConflicts: no bookings marks nothing", () => {
+  assert.deepEqual(marks([]), [null, null]);
+});
+
+test("markConflicts: a booking over the slot's start is marked", () => {
+  assert.deepEqual(
+    marks([busyAt("r1", "2026-12-07T09:30", "2026-12-07T10:30")]),
+    ["r1", null]
+  );
+});
+
+test("markConflicts: a booking over the slot's end is marked", () => {
+  assert.deepEqual(
+    marks([busyAt("r1", "2026-12-07T14:30", "2026-12-07T15:30")]),
+    [null, "r1"]
+  );
+});
+
+test("markConflicts: touching edges are not a conflict", () => {
+  assert.deepEqual(
+    marks([
+      busyAt("before", "2026-12-07T09:00", "2026-12-07T10:00"),
+      busyAt("after", "2026-12-07T11:00", "2026-12-07T12:00"),
+    ]),
+    [null, null]
+  );
+});
+
+test("markConflicts: of two overlapping bookings, the earliest wins", () => {
+  assert.deepEqual(
+    marks([
+      busyAt("later", "2026-12-07T10:30", "2026-12-07T11:30"),
+      busyAt("earlier", "2026-12-07T09:30", "2026-12-07T10:15"),
+    ]),
+    ["earlier", null]
+  );
+});
+
+test("markConflicts: equal starts go to the smaller id", () => {
+  assert.deepEqual(
+    marks([
+      busyAt("r2", "2026-12-07T10:00", "2026-12-07T11:00"),
+      busyAt("r1", "2026-12-07T10:00", "2026-12-07T10:30"),
+    ]),
+    ["r1", null]
   );
 });

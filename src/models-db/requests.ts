@@ -492,6 +492,48 @@ export async function findCustomerTimeConflict(
 // (price_status proposed) overlaps [start, end): that quote holds the time.
 // excludeRequestId: the request being quoted or accepted. Run it after
 // lockProviderForUpdate. Served by idx_req_provider_status.
+// The customer's own bookings, with any provider, whose time overlaps
+// [from, to): pending requests and open visits, the same windows as
+// findCustomerTimeConflict, so the slot marks and that 409 agree. A plain
+// read with no lock: the marks are advisory, booking still runs the check.
+// Beirut wall-clock strings. Served by idx_req_customer_status, then the
+// fk_visits_request index for the visits.
+export async function listCustomerBusyWindows(
+  customerId: string,
+  from: Date,
+  to: Date
+): Promise<Array<{ requestId: string; start: string; end: string }>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `(SELECT id AS request_id, requested_start AS start_at,
+             ${REQUEST_END_SQL} AS end_at
+      FROM requests
+      WHERE customer_id = ? AND status = ?
+        AND requested_start < ? AND ${REQUEST_END_SQL} > ?)
+     UNION ALL
+     (SELECT r.id, v.scheduled_start, v.scheduled_end
+      FROM visits v JOIN requests r ON r.id = v.request_id
+      WHERE r.customer_id = ? AND v.status IN (?)
+        AND v.scheduled_start < ? AND v.scheduled_end > ?)`,
+    [
+      DEFAULT_VISIT_MINUTES,
+      customerId,
+      REQUEST_STATUS.PENDING,
+      to,
+      DEFAULT_VISIT_MINUTES,
+      from,
+      customerId,
+      OPEN_VISIT_STATUSES,
+      to,
+      from,
+    ]
+  );
+  return rows.map((row) => ({
+    requestId: String(row.request_id),
+    start: formatMysqlDateTime(String(row.start_at)),
+    end: formatMysqlDateTime(String(row.end_at)),
+  }));
+}
+
 export async function hasOverlappingQuotedRequest(
   conn: PoolConnection,
   providerId: string,

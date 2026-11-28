@@ -2,7 +2,8 @@
 // from npm test.
 //
 //   npm run smoke                 AI off: analysis must answer 503
-//   npm run smoke -- --overlap-only   only the overlapping-requests section
+//   npm run smoke -- --overlap-only   only the overlapping-requests and
+//                                     slot-mark sections
 //   npm run smoke -- --live-ai    one real diagnosis (1-2 Gemini calls);
 //                                 only when the user asks for it
 //
@@ -1023,13 +1024,12 @@ async function overlapChecks(): Promise<void> {
         ...extra,
       })
     );
-    const token = text(
-      await step(`overlap: login ${who}`, 200, () =>
-        api("POST", "/auth/login", null, { email, password: PASSWORD })
-      ),
-      "token"
-    );
-    return { id: text(registered, "user.id"), token };
+    // The token from register: a login per account would hit the auth
+    // rate limit (20 per 15 minutes) over a whole run.
+    return {
+      id: text(registered, "user.id"),
+      token: text(registered, "token"),
+    };
   };
   const provider = await register("provider", {
     becomeProvider: { categoryIds: [categoryId] },
@@ -1516,6 +1516,122 @@ async function overlapChecks(): Promise<void> {
   );
 }
 
+// Slot marks: GET /providers/:id/slots marks each slot with the caller's own
+// booking at an overlapping time, with any provider. Fresh accounts; times
+// inside the slot horizon.
+async function slotMarkChecks(): Promise<void> {
+  const run = Date.now();
+  const categoryId = at(
+    list(
+      await step("marks: categories", 200, () =>
+        api("GET", "/categories", null)
+      ),
+      "categories"
+    ).find((c) => at(c, "name") === "Plumber"),
+    "id"
+  );
+  const register = async (who: string, extra: Json) => {
+    const email = `marks-${run}-${who}@test.fixify`;
+    const registered = await step(`marks: register ${who}`, 201, () =>
+      api("POST", "/auth/register", null, {
+        fullName: `Marks ${who}`,
+        email,
+        phone: "+961 3 999 004",
+        password: PASSWORD,
+        ...extra,
+      })
+    );
+    // The token from register: a login per account would hit the auth
+    // rate limit (20 per 15 minutes) over a whole run.
+    return {
+      id: text(registered, "user.id"),
+      token: text(registered, "token"),
+    };
+  };
+  const asProvider = { becomeProvider: { categoryIds: [categoryId] } };
+  const p = await register("provider", asProvider);
+  const p2 = await register("provider2", asProvider);
+  const c1 = await register("customer1", {});
+  const c2 = await register("customer2", {});
+  for (const [who, provider] of [
+    ["provider", p],
+    ["provider2", p2],
+  ] as const) {
+    await step(`marks: ${who} working hours (07:00-21:00)`, 200, () =>
+      api("PUT", "/providers/me/availability", provider.token, {
+        availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          startTime: "07:00",
+          endTime: "21:00",
+        })),
+      })
+    );
+  }
+  const slotsAs = async (label: string, token: string) =>
+    list(
+      await step(label, 200, () =>
+        api("GET", `/providers/${p.id}/slots?durationMinutes=60`, token)
+      ),
+      "slots"
+    );
+  const marksOf = (slots: unknown[]) =>
+    slots.map((slot) => at(slot, "conflictRequestId"));
+  const allNull = async (label: string, token: string) => {
+    const marks = marksOf(await slotsAs(label, token));
+    if (marks.length === 0 || marks.some((mark) => mark !== null)) {
+      throw new SmokeFailure(`${label}: expected no marks: ${marks}`);
+    }
+  };
+  const t = text(
+    (await slotsAs("marks: P's slots (customer 1)", c1.token))[0],
+    "start"
+  );
+  const bookWithP2 = () =>
+    step("marks: customer 1 books provider 2 at P's first slot", 201, () =>
+      api("POST", "/requests", c1.token, {
+        providerId: p2.id,
+        categoryId,
+        addressText: "Hamra, marks test",
+        requestedStart: t,
+        description: "Marks test job",
+        estimatedDurationMinutes: 60,
+      })
+    ).then((body) => text(body, "request.id"));
+  // C1: customer 1's pending request with provider 2 marks P's slot at T.
+  const pending = await bookWithP2();
+  const marked = async (label: string, id: string) => {
+    const slots = await slotsAs(label, c1.token);
+    const first = slots[0];
+    if (
+      at(first, "start") !== t ||
+      at(first, "conflictRequestId") !== id ||
+      !marksOf(slots).includes(null)
+    ) {
+      throw new SmokeFailure(
+        `${label}: expected ${t} marked ${id}: ${JSON.stringify(slots)}`
+      );
+    }
+  };
+  await marked("marks: P's slots as customer 1 (pending request)", pending);
+  // C2: another customer, and the provider itself, see no marks.
+  await allNull("marks: P's slots as customer 2", c2.token);
+  await allNull("marks: P's own slots", p.token);
+  // C3: cancelled, the mark goes.
+  await step("marks: customer 1 cancels", 200, () =>
+    api("POST", `/requests/${pending}/cancel`, c1.token)
+  );
+  await allNull("marks: P's slots as customer 1 after the cancel", c1.token);
+  // C4: a booked visit marks it too.
+  const booked = await bookWithP2();
+  await step("marks: provider 2 quotes", 200, () =>
+    api("POST", `/requests/${booked}/quote`, p2.token, { price: "25.00" })
+  );
+  await step("marks: customer 1 accepts", 200, () =>
+    api("POST", `/requests/${booked}/quote/accept`, c1.token)
+  );
+  await marked("marks: P's slots as customer 1 (booked visit)", booked);
+}
+
 async function main(): Promise<void> {
   const { server, log } = await startServer();
   try {
@@ -1524,6 +1640,7 @@ async function main(): Promise<void> {
     );
     if (!args["overlap-only"]) await journey();
     await overlapChecks();
+    await slotMarkChecks();
     console.log(`\nsmoke: all ${stepNo} steps passed`);
   } catch (err) {
     console.log(

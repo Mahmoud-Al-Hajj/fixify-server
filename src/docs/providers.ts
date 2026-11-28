@@ -164,7 +164,14 @@ sameShape<
 
 // libraries/providers.ts Slot.
 const slot = z
-  .object({ start: wallClock, end: wallClock })
+  .object({
+    start: wallClock,
+    end: wallClock,
+    conflictRequestId: documented(z.uuid().nullable(), {
+      description:
+        "Your own pending request or booked visit at an overlapping time, with any provider: booking this slot would be refused with CUSTOMER_TIME_CONFLICT. null when there is none, and always null for the provider's own slots. When changing a request's time, treat a slot marked with that same request as free.",
+    }),
+  })
   .register(docsRegistry, { id: "Slot" });
 sameShape<z.output<typeof slot>, Slot>(true);
 
