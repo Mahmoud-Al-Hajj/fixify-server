@@ -1314,12 +1314,26 @@ async function overlapChecks(): Promise<void> {
   const bLater = await booked(bob, day, "12:00");
   // 5. Quoting A rejects B's overlapping request, not B's later one.
   await quote(a);
-  await expectStatus(
-    "B's overlapping request was rejected",
-    b,
-    bob,
-    "rejected"
+  await step(
+    "B's overlapping request was rejected: slot taken",
+    200,
+    () => api("GET", `/requests/${b}`, bob),
+    [
+      ["request.status", "rejected"],
+      ["request.rejectReason", "SLOT_TAKEN"],
+    ]
   );
+  const bobsRow = list(
+    await step("B's requests list", 200, () =>
+      api("GET", "/requests?role=customer", bob)
+    ),
+    "requests"
+  ).find((row) => at(row, "id") === b);
+  if (at(bobsRow, "rejectReason") !== "SLOT_TAKEN") {
+    throw new SmokeFailure(
+      `the list row should say SLOT_TAKEN: ${JSON.stringify(bobsRow)}`
+    );
+  }
   await expectStatus(
     "B's later request is still pending",
     bLater,
@@ -1336,6 +1350,15 @@ async function overlapChecks(): Promise<void> {
   // 7. A declines: the time is free again; B stays rejected and rebooks.
   await step("A declines the quote", 200, () =>
     post(alice, `/requests/${a}/quote/decline`)
+  );
+  await step(
+    "a declined request has no reject reason",
+    200,
+    () => api("GET", `/requests/${a}`, alice),
+    [
+      ["request.priceStatus", PRICE_STATUS.DECLINED],
+      ["request.rejectReason", null],
+    ]
   );
   await expectStatus("B stays rejected", b, bob, "rejected");
   const b2 = await booked(bob, day, "10:30");
@@ -1356,6 +1379,15 @@ async function overlapChecks(): Promise<void> {
   );
   await step("refused: re-quote A after C was quoted", 409, () =>
     post(provider.token, `/requests/${a}/quote`, { price: "25.00" })
+  );
+  await step(
+    "a request the provider rejects has no reject reason",
+    200,
+    () => post(provider.token, `/requests/${bLater}/reject`),
+    [
+      ["request.status", "rejected"],
+      ["request.rejectReason", null],
+    ]
   );
   // 17. Cancelling the quoted request frees the time.
   await step("C cancels", 200, () => post(carol, `/requests/${c}/cancel`));

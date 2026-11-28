@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { AI_STATUS } from "../constants/ai-status";
-import { DEFAULT_VISIT_MINUTES, PIN_BOUNDS } from "../constants/booking";
+import {
+  AUTO_REJECT_REASON,
+  DEFAULT_VISIT_MINUTES,
+  PIN_BOUNDS,
+} from "../constants/booking";
 import { CATEGORY_NAMES, type CategoryName } from "../constants/categories";
 import { ITEM_SOURCE } from "../constants/item-source";
 import { PHOTO_KIND } from "../constants/photo-kind";
@@ -119,6 +123,10 @@ const request = z
     priceStatus: documented(z.enum(PRICE_STATUS), {
       description:
         "none → proposed → accepted or declined. A revision on a job in progress goes back to proposed.",
+    }),
+    rejectReason: documented(z.enum(AUTO_REJECT_REASON).nullable(), {
+      description:
+        "SLOT_TAKEN when the provider quoted another request at an overlapping time and this one was rejected automatically: pick another time. null for every other request, including one the provider rejected.",
     }),
     paidAt: wallClock.nullable(),
     createdAt: wallClock,
