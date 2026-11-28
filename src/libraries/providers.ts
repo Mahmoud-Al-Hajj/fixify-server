@@ -17,6 +17,7 @@ import {
 } from "../models-db/providers";
 import { findCategoryIds } from "../models-db/categories";
 import { listOpenVisitsForProviders } from "../models-db/visits";
+import { listQuotedPendingForProviders } from "../models-db/requests";
 import {
   beirutNow,
   formatWallClock,
@@ -55,8 +56,9 @@ export interface ProviderMatch {
 }
 
 // Each provider's suggested slots (proposeSlots) from their weekly hours minus
-// open visits. Visits are loaded one day past the horizon because the booking
-// notice can push the first day to tomorrow.
+// the times held: open visits and quotes out (CLAUDE.md "Double-booking").
+// Both are loaded one day past the horizon because the booking notice can
+// push the first day to tomorrow. Requests with no quote out hold nothing.
 async function slotsForProviders(
   ids: readonly string[],
   durationMinutes: number
@@ -69,20 +71,29 @@ async function slotsForProviders(
       now.getUTCDate() + SLOT_HORIZON_DAYS + 1
     )
   );
-  const [hours, visits] = await Promise.all([
+  const [hours, visits, quotes] = await Promise.all([
     listAvailability(ids),
     listOpenVisitsForProviders(ids, now, visitsUntil),
+    listQuotedPendingForProviders(ids, now, visitsUntil),
   ]);
+  const held = [
+    ...visits.map((visit) => ({
+      providerId: visit.providerId,
+      start: visit.scheduledStart,
+      end: visit.scheduledEnd,
+    })),
+    ...quotes,
+  ];
   return new Map(
     ids.map((id) => [
       id,
       proposeSlots(
         hours.filter((h) => h.providerId === id),
-        visits
-          .filter((visit) => visit.providerId === id)
-          .map((visit) => ({
-            start: wallClockToDate(visit.scheduledStart),
-            end: wallClockToDate(visit.scheduledEnd),
+        held
+          .filter((window) => window.providerId === id)
+          .map((window) => ({
+            start: wallClockToDate(window.start),
+            end: wallClockToDate(window.end),
           })),
         now,
         durationMinutes

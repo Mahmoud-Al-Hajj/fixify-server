@@ -587,6 +587,24 @@ async function journey(): Promise<void> {
       }),
     [["error.code", ERROR_CODE.SLOT_HELD]]
   );
+  // The slot list hides a quoted time, and shows it again once declined.
+  const listsFirstSlot = async (label: string) =>
+    (await slots(label)).some((slot) => at(slot, "start") === firstSlot);
+  if (await listsFirstSlot("slots while the quote is out")) {
+    throw new SmokeFailure(`the quoted time ${firstSlot} is still listed`);
+  }
+  await step("customer declines the quote", 200, () =>
+    api("POST", req("/quote/decline"), customer)
+  );
+  if (!(await listsFirstSlot("slots after the decline"))) {
+    throw new SmokeFailure(`the declined time ${firstSlot} is not listed`);
+  }
+  await step(
+    "provider quotes 80.00 again",
+    200,
+    () => api("POST", req("/quote"), provider, { price: "80.00" }),
+    [["request.priceStatus", PRICE_STATUS.PROPOSED]]
+  );
   await step("refused: provider accepts the quote", 403, () =>
     api("POST", req("/quote/accept"), provider)
   );
