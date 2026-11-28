@@ -966,7 +966,7 @@ The diagnosis supplies the inputs; ranking is a deterministic SQL query: provide
 
 ### 16.4 Slots are deterministic (extends §0)
 
-`GET /providers/:id/slots?durationMinutes=` suggests appointment starts computed in `libraries/slot-rules.ts` (`proposeSlots`), with no AI: the provider's weekly hours minus open visits, on a 30-minute grid, at least 2 hours after `beirutNow()`, over 7 days, at most 3 per day and 10 in total, earliest first. Provider matching's `earliestSlot` is the first of these, so search and the slot list always agree. Providers never list slots manually. Slots are suggestions only; booking is protected by the double-booking rules (CLAUDE.md "Double-booking").
+`GET /providers/:id/slots?durationMinutes=` suggests appointment starts computed in `libraries/slot-rules.ts` (`proposeSlots`), with no AI: the provider's weekly hours minus held times (open visits and pending requests with a quote out; CLAUDE.md "Booking flow"), on a 30-minute grid, at least 2 hours after `beirutNow()`, over 7 days, at most 3 per day and 10 in total, earliest first. Provider matching's `earliestSlot` is the first of these, so search and the slot list always agree. Providers never list slots manually. Each slot carries `conflictRequestId`, the caller's own booking (any provider) at an overlapping time, or null; it is never hidden, and the provider's own slots are never marked. Slots are suggestions only; booking is protected by the double-booking rules (CLAUDE.md "Double-booking").
 
 ### 16.5 Districts test (extends §6)
 

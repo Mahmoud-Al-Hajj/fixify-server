@@ -125,19 +125,40 @@ intake session ──AI diagnosis──> recommended providers ──customer pi
 suggested slots (deterministic) ──customer picks slot──> request created (PENDING)
 ```
 
-The chosen slot is stored in `requests.requested_start`. It is not reserved until a quote
-is accepted and the first visit is inserted; at that point the visits unique key is the
-guarantee (see "Double-booking"). A pending request holds no time against other customers
-(two customers may both have a pending request for 10:00; the first accept wins and the
-other gets a 409), but creating a request and changing its requested start are refused
-(409) when the time overlaps an open visit of the provider or the same customer's own
-pending request to the same provider. While the request is `pending`, the customer may change
-it (`POST /requests/:id/requested-start`): a future time that fits the provider's working
-hours for `COALESCE(estimated_duration_minutes, 60)` (400 otherwise), the same time again is
-a no-op, and the proposed quote stands. It reserves nothing; this is how a customer gets past
-a slot-taken 409 at quote acceptance (code `CONFLICT`) and a requested start that has passed
-(409 `REQUESTED_START_PASSED`, also at acceptance). "Add to calendar" is entirely client-side (the device
-calendar); the server exposes no calendar or ICS endpoint.
+The chosen slot is stored in `requests.requested_start`. **The time is held from the
+moment the provider sends a quote**, not when the customer requests it and not only once
+the customer accepts (decided 2026-11-28, `Fixify_booking_conflicts.md`). A provider's time
+is held by a `pending` request with `price_status = 'proposed'` and a `requested_start`,
+over `[requested_start, + COALESCE(estimated_duration_minutes, 60) min)`, or by an open
+visit. A pending request with no quote out holds nothing: two customers may both request
+10:00, and the provider picks one by quoting it.
+
+- **Creating a request** and **changing its requested start** are refused with 409
+  `CUSTOMER_TIME_CONFLICT` when the customer already has a pending request or an open
+  visit at an overlapping time, with any provider (`error.details.requestId` is that
+  request), and with 409 `SLOT_HELD` when the provider's time is held.
+- **Quoting a pending request** (the first quote, or again after a decline) is refused
+  with 409 `SLOT_HELD` when another hold overlaps it, and with 409 `REQUESTED_START_PASSED`
+  when its time has passed. It rejects every other pending request of that provider at an
+  overlapping time with no quote out (`none` or `declined`): a `request_auto_rejected`
+  event each, actor the provider, public details `reason` only. A revised quote on an
+  `in_progress` job holds nothing new.
+- **Declining** releases the time; auto-rejected requests stay rejected and rebook.
+- **Changing the requested start** (`POST /requests/:id/requested-start`, `pending` only):
+  a future time that fits the provider's working hours for
+  `COALESCE(estimated_duration_minutes, 60)` (400 otherwise), checked like a booking with
+  the request itself excluded; the same time again is a no-op. A proposed quote is withdrawn
+  (`price_status` `none`, `price` NULL), which releases its hold; the provider quotes
+  again. The event records `quoteReset` and, when reset, `previousPrice`. It never rejects
+  other requests; only a quote does.
+- **Accepting the quote** inserts the first visit (its own hold is excluded); the visits
+  unique key stays the guarantee (see "Double-booking"). 409 `CONFLICT` if the slot was
+  taken anyway, 409 `REQUESTED_START_PASSED` if the time has passed.
+- **Suggested slots** leave out every held time, and mark each slot with the caller's own
+  overlapping booking (`conflictRequestId`; null on the provider's own slots).
+
+"Add to calendar" is entirely client-side (the device calendar); the server exposes no
+calendar or ICS endpoint.
 
 ### Request lifecycle
 
@@ -309,7 +330,7 @@ running, the layering is wrong.
 | "Accepting a quote creates the first visit"                                | Service (transaction)   |
 | "Creating a request from an intake seeds its parts list"                   | Service (transaction)   |
 | Choosing which providers to recommend for a diagnosis                      | Service + Model (SQL)   |
-| Suggesting slots from working hours minus open visits (no AI)             | Service (`slot-rules`)  |
+| Suggesting slots from working hours minus held times (no AI)              | Service (`slot-rules`)  |
 | Calling the Gemini API and parsing/validating its response                 | Dedicated AI module     |
 | `SELECT ... WHERE id = ?`                                                  | Model                   |
 | Unique constraint on `(request_id)` in reviews                             | Schema                  |
@@ -484,18 +505,19 @@ Two layers, both required:
 
 1. **Overlap check under a lock.** Inside the accept-quote, accept-reschedule and
    add-follow-up transactions, the service takes `SELECT … FROM providers WHERE id = ? FOR
-   UPDATE` (`lockProviderForUpdate`) before any plain read. Only then does it check for an
-   open visit of that provider whose `[scheduled_start, scheduled_end)` overlaps the new one
-   (a visit being moved is excluded), and insert or move the visit. All three go through
-   `reserveSlot` (`libraries/slot-reservation.ts`). Every booking for a provider takes the same lock
+   UPDATE` (`lockProviderForUpdate`) before any plain read. Only then does it check what
+   holds the provider's time (`assertProviderTimeFree`): an open visit overlapping the new
+   `[start, end)` (a visit being moved is excluded) or a pending request with a quote out
+   (the request being accepted is excluded), and insert or move the visit. All three go
+   through `reserveSlot` (`libraries/slot-reservation.ts`). Every booking and every first quote for a provider takes the same lock
    first, so the check cannot race. No consistent (plain) read may come before the lock:
    InnoDB takes the snapshot at the first consistent read, so a read before the lock could
    miss a visit committed while waiting. A locking read such as `lockRequestForUpdate` may
    precede it (it reads the latest data and fixes no snapshot); add-follow-up and reschedule
    accept do exactly that, locking the request row first in the same order as cancel. An
    overlap maps to a `ConflictError` with code `CONFLICT` here (the client reads it at
-   accept as "this time was just taken"); only the creation-time guard below uses
-   `TIME_OVERLAP`. This is the one approved exception to "no
+   accept as "this time was just taken"); the creation-time guard and quoting use
+   `SLOT_HELD`. This is the one approved exception to "no
    check-then-insert"; do not copy the pattern without the lock.
 2. **Unique key.** `visits` has a unique key on `(provider_id, active_slot)`, where
    `active_slot` is a generated column that is `NULL` for cancelled and done visits
@@ -507,19 +529,31 @@ Two layers, both required:
 Suggested slots (see `docs/ai-plan.md` §16.4) are only suggestions; they do not replace
 either layer.
 
-**Creation-time guard.** A pending request reserves nothing, but a customer cannot stack
-overlapping requests on one provider. `createRequest`, `createRequestFromSession` and
-`changeRequestedStart` call `assertRequestTimeFree` (`libraries/slot-reservation.ts`) in
-their transaction: `reserveSlot` (provider lock, open-visit overlap) and then
-`hasOverlappingPendingRequest` (this customer's pending requests to this provider; a
-request with no estimate counts 60 minutes; the request being moved is excluded). Both
-are `ConflictError` with code `TIME_OVERLAP` (`reserveSlot` takes it as `overlapCode`;
-its other callers leave it out and keep `CONFLICT`), never retried by the server. The same provider lock
-serializes two requests racing for one slot. Lock order: booking from a session locks the
-session row, then the provider (before its first plain read), then inserts;
-`changeRequestedStart` locks the provider, then updates the request row (the order of
-quote acceptance, so the two cannot deadlock). Different customers are not checked
-against each other's pending requests.
+**Creation-time guard.** `createRequest`, `createRequestFromSession` and
+`changeRequestedStart` take `lockBookingParties` (the customer's `users` row, then the
+provider) before their first plain read, then call `assertRequestTimeFree`
+(`libraries/slot-reservation.ts`): `findCustomerTimeConflict` (this customer's pending
+requests and open visits, any provider; `CUSTOMER_TIME_CONFLICT` with the request's id),
+then `assertProviderTimeFree` (`SLOT_HELD`). A request with no estimate counts 60 minutes;
+the request being moved is excluded. Never retried by the server. The customer lock
+serializes one customer's bookings with different providers; the provider lock
+serializes every booking and quote for one provider.
+
+**Quote hold.** `proposeQuote` on a pending request takes the provider lock, runs
+`assertProviderTimeFree` (excluding itself), saves the quote, then rejects the
+overlapping unquoted requests (`findAutoRejectCandidates`, then `rejectIfUnquoted` by
+primary key, one row at a time in id order, never a range UPDATE) with an event each, all
+in one transaction.
+
+**Lock order.** Intake session → customer (`users`) → provider → request rows (the
+request itself, then auto-reject candidates by id). Quote acceptance: provider → request.
+Reschedule accept and add-follow-up keep request row → provider (the cancel order, see
+below). There is no cycle: the paths that lock the provider first touch only `pending`
+rows after it, and those that lock a request first lock only `scheduled` or
+`in_progress` rows. One residual: a provider who is also some customer's customer has
+one `users` row in both roles, and a `job_events` insert takes a shared foreign-key lock
+on its actor's row, so a long chain of bookings and quotes across several accounts can
+deadlock; InnoDB detects it and `withTransaction` maps it to 409.
 
 **Deadlocks.** An INSERT into `visits` or `job_events` checks its foreign key with a shared
 lock on the parent `requests` row, so a transaction that writes a visit before that insert
