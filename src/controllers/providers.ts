@@ -121,10 +121,11 @@ export async function getProviderSlotsHandler(
     ParamsLocals<ProviderIdParams> & QueryLocals<ProviderSlotsQuery>
   >
 ): Promise<void> {
-  requireUser(req);
+  const user = requireUser(req);
   const slots = await providersService.getProviderSlots(
     res.locals.params.id,
-    res.locals.query.durationMinutes
+    res.locals.query.durationMinutes,
+    user.id
   );
   res.status(200).json({ slots });
 }

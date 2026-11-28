@@ -4,10 +4,16 @@ import { withTransaction } from "../models-db/pool";
 import {
   updateQuoteState,
   updateRevisedQuote,
+  findAutoRejectCandidates,
+  rejectIfUnquoted,
   type Request,
 } from "../models-db/requests";
+import { lockProviderForUpdate } from "../models-db/providers";
 import { insertVisit } from "../models-db/visits";
-import { DEFAULT_VISIT_MINUTES } from "../constants/booking";
+import {
+  AUTO_REJECT_REASON,
+  DEFAULT_VISIT_MINUTES,
+} from "../constants/booking";
 import { insertJobEvent } from "../models-db/job-events";
 import { wallClockToDate, beirutNow } from "../models-db/format-datetime";
 import { JOB_EVENT_TYPE } from "../constants/job-event-type";
@@ -21,19 +27,42 @@ import {
   ConflictError,
   ForbiddenError,
   ValidationError,
+  ERROR_CODE,
 } from "../constants/errors";
 import { assertRequestTransition } from "./request-state-machine";
-import { assertQuoteMove } from "./quote-rules";
-import { reserveSlot } from "./slot-reservation";
+import { assertQuoteMove, quoteHoldWindow } from "./quote-rules";
+import {
+  assertProviderTimeFree,
+  reserveSlot,
+  slotHeld,
+} from "./slot-reservation";
 import {
   loadRequestForActor,
   rereadRequest,
   CHANGED_CONCURRENTLY_MESSAGE,
-} from "./requests";
+} from "./request-access";
 
-// role is who may take the action at all (checked before any state, so a
-// wrong role is always 403). targetFor picks the price_status it moves to. While in progress, a
-// move to accepted answers a revision, whether it is accepted or declined.
+// Quotes, in two modes that share these three endpoints (propose, accept,
+// decline). Quote state lives in requests.price_status, never in the job
+// status.
+//
+// - Before the job (pending): the provider proposes a price, which holds the
+//   request's time and rejects the provider's overlapping requests that have
+//   no quote out; the customer accepts it, which schedules the job and books
+//   its first visit (reserveSlot), or declines it, which releases the time.
+// - During the job (in_progress): the provider proposes a revised price with
+//   a reason. It waits in revised_price while price keeps the agreed amount.
+//   Accepting copies it into price; declining drops it. Either way
+//   price_status returns to accepted.
+//
+// The allowed moves are quote-rules.ts; the job's own transitions are
+// request-state-machine.ts.
+
+// Loads the request and checks the move before anything is written. role is
+// who may take the action at all, checked first so a wrong role is always a
+// 403. targetFor gives the price_status the action moves to; while the job is
+// in progress, answering a revision moves back to accepted whether the
+// customer accepted or declined it.
 async function loadForQuoteAction(
   requestId: string,
   actorUserId: string,
@@ -88,7 +117,7 @@ async function applyRevision(
   change: {
     toPriceStatus: PriceStatus;
     newRevisedPrice: string | null;
-    applyRevision: boolean;
+    copyRevisionToPrice: boolean;
   }
 ): Promise<void> {
   const updated = await updateRevisedQuote(conn, {
@@ -100,6 +129,38 @@ async function applyRevision(
   });
   if (!updated) {
     throw new ConflictError(CHANGED_CONCURRENTLY_MESSAGE);
+  }
+}
+
+// A first quote takes the request's time: every other pending request of
+// this provider overlapping it with no quote out is rejected, each with its
+// own event (actor: the provider). Runs under the provider lock, after the
+// quote is saved, one row at a time in id order.
+async function rejectUnquotedOverlaps(
+  conn: PoolConnection,
+  request: Request,
+  hold: { start: Date; end: Date },
+  actorUserId: string
+): Promise<void> {
+  const ids = await findAutoRejectCandidates(
+    conn,
+    request.providerId,
+    hold.start,
+    hold.end,
+    request.id
+  );
+  for (const id of ids) {
+    if (!(await rejectIfUnquoted(conn, id))) continue;
+    await insertJobEvent(conn, {
+      id: randomUUID(),
+      requestId: id,
+      actorUserId,
+      eventType: JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED,
+      payload: {
+        reason: AUTO_REJECT_REASON.SLOT_TAKEN,
+        byRequestId: request.id,
+      },
+    });
   }
 }
 
@@ -132,20 +193,51 @@ export async function proposeQuote(
         : "A reason is only given for a revised quote"
     );
   }
+  // A revision holds no time: the job already has its visit.
+  const hold = revising
+    ? null
+    : quoteHoldWindow(
+        {
+          requestedStart:
+            request.requestedStart === null
+              ? null
+              : wallClockToDate(request.requestedStart),
+          estimatedDurationMinutes: request.estimatedDurationMinutes,
+        },
+        beirutNow()
+      );
 
   await withTransaction(async (conn) => {
     if (reason === null) {
+      // The provider lock before any plain read, then the request row.
+      if (hold !== null) {
+        await lockProviderForUpdate(conn, request.providerId);
+        await assertProviderTimeFree(
+          conn,
+          {
+            providerId: request.providerId,
+            start: hold.start,
+            end: hold.end,
+            excludeVisitId: null,
+            excludeRequestId: request.id,
+          },
+          slotHeld
+        );
+      }
       await applyQuoteState(conn, request, {
         toStatus: request.status,
         toPriceStatus: PRICE_STATUS.PROPOSED,
         newPrice: price,
         markResponded: true,
       });
+      if (hold !== null) {
+        await rejectUnquotedOverlaps(conn, request, hold, actorUserId);
+      }
     } else {
       await applyRevision(conn, request, {
         toPriceStatus: PRICE_STATUS.PROPOSED,
         newRevisedPrice: price,
-        applyRevision: false,
+        copyRevisionToPrice: false,
       });
     }
     await insertJobEvent(conn, {
@@ -191,7 +283,7 @@ export async function declineQuote(
       await applyRevision(conn, request, {
         toPriceStatus: PRICE_STATUS.ACCEPTED,
         newRevisedPrice: null,
-        applyRevision: false,
+        copyRevisionToPrice: false,
       });
     }
     await insertJobEvent(conn, {
@@ -223,7 +315,7 @@ export async function acceptQuote(
       await applyRevision(conn, request, {
         toPriceStatus: PRICE_STATUS.ACCEPTED,
         newRevisedPrice: null,
-        applyRevision: true,
+        copyRevisionToPrice: true,
       });
       await insertJobEvent(conn, {
         id: randomUUID(),
@@ -252,7 +344,8 @@ export async function acceptQuote(
   const scheduledStart = wallClockToDate(request.requestedStart);
   if (scheduledStart <= beirutNow()) {
     throw new ConflictError(
-      "The requested start time has passed; change the requested start and accept again"
+      "The requested start time has passed; change the requested start and accept again",
+      ERROR_CODE.REQUESTED_START_PASSED
     );
   }
   // COALESCE(estimated_duration_minutes, 60): a job nobody estimated gets the
@@ -269,6 +362,7 @@ export async function acceptQuote(
       start: scheduledStart,
       end: scheduledEnd,
       excludeVisitId: null,
+      excludeRequestId: request.id,
     });
     await applyQuoteState(conn, request, {
       toStatus: REQUEST_STATUS.SCHEDULED,

@@ -2,7 +2,8 @@
 // from npm test.
 //
 //   npm run smoke                 AI off: analysis must answer 503
-//   npm run smoke -- --overlap-only   only the overlapping-requests section
+//   npm run smoke -- --overlap-only   only the overlapping-requests and
+//                                     slot-mark sections
 //   npm run smoke -- --live-ai    one real diagnosis (1-2 Gemini calls);
 //                                 only when the user asks for it
 //
@@ -278,17 +279,12 @@ async function journey(): Promise<void> {
       ["error.code", ERROR_CODE.AI_NOT_CONFIGURED],
     ]);
   }
-  const rana = text(
-    await step("login seed customer Rana", 200, () =>
-      api("POST", "/auth/login", null, {
-        email: "rana@demo.fixify",
-        password: "Demo1234!",
-      })
-    ),
-    "token"
-  );
+  // A second customer, fresh each run: a seed account keeps bookings from
+  // earlier runs, which could overlap this run's times (CUSTOMER_TIME_CONFLICT).
+  await step("register a second customer", 201, () => reg("other", {}));
+  const other = await login("other");
   await step("refused: another customer reads the session", 404, () =>
-    api("GET", `/intake-sessions/${sessionId}`, rana)
+    api("GET", `/intake-sessions/${sessionId}`, other)
   );
 
   // Search, slots, booking from the session.
@@ -413,7 +409,7 @@ async function journey(): Promise<void> {
     [["contentType", "image/jpeg"]]
   );
   await step("refused: another customer opens the issue card", 403, () =>
-    api("GET", req("/issue-card"), rana)
+    api("GET", req("/issue-card"), other)
   );
   const tony = text(
     await step("login seed provider Tony", 200, () =>
@@ -515,24 +511,14 @@ async function journey(): Promise<void> {
     getPhoto(photoUrl, stranger)
   );
 
-  // Quote, acceptance, reschedule.
-  await step(
-    "provider quotes 80.00",
-    200,
-    () => api("POST", req("/quote"), provider, { price: "80.00" }),
-    [["request.priceStatus", PRICE_STATUS.PROPOSED]]
-  );
-  await step("refused: provider accepts the quote", 403, () =>
-    api("POST", req("/quote/accept"), provider)
-  );
-  // Another customer books the same time while the first job is still pending
-  // (a pending request holds no slot); the first accept below wins.
+  // Quote, acceptance, reschedule. Another customer books the same time while
+  // the first job has no quote out: an unquoted request holds nothing.
   const clash = text(
     await step(
       "book another customer's job for the same time (search)",
       201,
       () =>
-        api("POST", "/requests", rana, {
+        api("POST", "/requests", other, {
           providerId,
           categoryId,
           addressText: "Hamra, smoke test",
@@ -551,7 +537,7 @@ async function journey(): Promise<void> {
   await step(
     "issue card of a job booked without the AI (customer)",
     200,
-    () => api("GET", `/requests/${clash}/issue-card`, rana),
+    () => api("GET", `/requests/${clash}/issue-card`, other),
     [
       ["issueCard.aiStatus", null],
       ["issueCard.diagnosis", null],
@@ -559,8 +545,69 @@ async function journey(): Promise<void> {
       ["issueCard.messages.length", 0],
     ]
   );
-  await step("provider quotes the second job", 200, () =>
-    api("POST", `/requests/${clash}/quote`, provider, { price: "40.00" })
+  // The quote holds the time and rejects the other customer's job.
+  await step(
+    "provider quotes 80.00",
+    200,
+    () => api("POST", req("/quote"), provider, { price: "80.00" }),
+    [["request.priceStatus", PRICE_STATUS.PROPOSED]]
+  );
+  await step(
+    "the other customer's job was rejected by the quote",
+    200,
+    () => api("GET", `/requests/${clash}`, other),
+    [["request.status", REQUEST_STATUS.REJECTED]]
+  );
+  const rejection = list(
+    await step("its timeline (other customer)", 200, () =>
+      api("GET", `/requests/${clash}/timeline`, other)
+    ),
+    "timeline"
+  ).at(-1);
+  if (
+    at(rejection, "type") !== JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED ||
+    at(rejection, "actor") !== REQUEST_ACTOR_ROLE.PROVIDER ||
+    JSON.stringify(at(rejection, "details")) !==
+      JSON.stringify({ reason: "SLOT_TAKEN" })
+  ) {
+    throw new SmokeFailure(
+      `expected request_auto_rejected by the provider, reason only: ${JSON.stringify(rejection)}`
+    );
+  }
+  await step(
+    "refused: a third customer books the quoted time",
+    409,
+    () =>
+      api("POST", "/requests", stranger, {
+        providerId,
+        categoryId,
+        addressText: "Hamra, smoke test",
+        requestedStart: firstSlot,
+        description: "Leaking pipe",
+        estimatedDurationMinutes: 60,
+      }),
+    [["error.code", ERROR_CODE.SLOT_HELD]]
+  );
+  // The slot list hides a quoted time, and shows it again once declined.
+  const listsFirstSlot = async (label: string) =>
+    (await slots(label)).some((slot) => at(slot, "start") === firstSlot);
+  if (await listsFirstSlot("slots while the quote is out")) {
+    throw new SmokeFailure(`the quoted time ${firstSlot} is still listed`);
+  }
+  await step("customer declines the quote", 200, () =>
+    api("POST", req("/quote/decline"), customer)
+  );
+  if (!(await listsFirstSlot("slots after the decline"))) {
+    throw new SmokeFailure(`the declined time ${firstSlot} is not listed`);
+  }
+  await step(
+    "provider quotes 80.00 again",
+    200,
+    () => api("POST", req("/quote"), provider, { price: "80.00" }),
+    [["request.priceStatus", PRICE_STATUS.PROPOSED]]
+  );
+  await step("refused: provider accepts the quote", 403, () =>
+    api("POST", req("/quote/accept"), provider)
   );
 
   await step(
@@ -616,95 +663,98 @@ async function journey(): Promise<void> {
     ]
   );
 
-  // The slot is taken: the other customer's job, booked while it was still
-  // free, was quoted too, but its quote cannot be accepted, and the job stays
-  // as it was.
-  const taken = await step("refused: accept while the slot is taken", 409, () =>
-    api("POST", `/requests/${clash}/quote/accept`, rana)
-  );
-  if (!text(taken, "error.message").endsWith("Please choose another time.")) {
-    throw new SmokeFailure(`not the slot conflict: ${JSON.stringify(taken)}`);
-  }
+  // The rejected customer books again: the visit holds the old time, so they
+  // book a free one, then move it.
   await step(
-    "the second job is unchanged",
-    200,
-    () => api("GET", `/requests/${clash}`, rana),
-    [
-      ["request.status", REQUEST_STATUS.PENDING],
-      ["request.priceStatus", PRICE_STATUS.PROPOSED],
-      ["request.requestedStart", firstSlot],
-      ["request.visits.length", 0],
-    ]
+    "refused: the rejected customer books the visit's time",
+    409,
+    () =>
+      api("POST", "/requests", other, {
+        providerId,
+        categoryId,
+        addressText: "Hamra, smoke test",
+        requestedStart: firstSlot,
+        description: "Dripping bathroom tap",
+        estimatedDurationMinutes: 60,
+      }),
+    [["error.code", ERROR_CODE.SLOT_HELD]]
   );
-
-  // The customer moves the second job to a free time; the quote stands and
-  // can then be accepted.
-  const clashReq = (suffix: string) => `/requests/${clash}${suffix}`;
+  const free = list(
+    await step("slots for the second job", 200, () =>
+      api("GET", `/providers/${providerId}/slots?durationMinutes=60`, other)
+    ),
+    "slots"
+  );
+  const freeStart = text(free[0], "start");
+  const bookedAt = text(free[1], "start");
+  const second = text(
+    await step("book the second job at a free time", 201, () =>
+      api("POST", "/requests", other, {
+        providerId,
+        categoryId,
+        addressText: "Hamra, smoke test",
+        requestedStart: bookedAt,
+        description: "Dripping bathroom tap",
+        estimatedDurationMinutes: 60,
+      })
+    ),
+    "request.id"
+  );
+  const secondReq = (suffix: string) => `/requests/${second}${suffix}`;
   const moveTo = (token: string, start: string) =>
-    api("POST", clashReq("/requested-start"), token, {
+    api("POST", secondReq("/requested-start"), token, {
       requestedStart: start,
     });
   await step("refused: provider changes the requested start", 403, () =>
-    moveTo(provider, firstSlot)
+    moveTo(provider, freeStart)
   );
   await step(
     "refused: a requested start in the past",
     400,
-    () => moveTo(rana, "2020-01-01T08:00:00.000"),
+    () => moveTo(other, "2020-01-01T08:00:00.000"),
     [["error.message", "requestedStart must be in the future"]]
   );
   await step(
     "refused: a requested start outside working hours",
     400,
-    () => moveTo(rana, `${firstSlot.slice(0, 10)}T22:00:00.000`),
+    () => moveTo(other, `${firstSlot.slice(0, 10)}T22:00:00.000`),
     [["error.message", "That time is outside the provider's working hours"]]
   );
-  const freeStart = text(
-    list(
-      await step("slots for the second job", 200, () =>
-        api(
-          "GET",
-          `/providers/${providerId}/slots?durationMinutes=60`,
-          customer
-        )
-      ),
-      "slots"
-    )[0],
-    "start"
+  await step(
+    "refused: move the second job onto the visit's time",
+    409,
+    () => moveTo(other, firstSlot),
+    [["error.code", ERROR_CODE.SLOT_HELD]]
   );
   await step(
-    "customer moves the second job to a free time",
+    "customer moves the second job to another free time",
     200,
-    () => moveTo(rana, freeStart),
-    [
-      ["request.requestedStart", freeStart],
-      ["request.priceStatus", PRICE_STATUS.PROPOSED],
-      ["request.price", "40.00"],
-    ]
+    () => moveTo(other, freeStart),
+    [["request.requestedStart", freeStart]]
   );
   await step(
     "the same time again changes nothing",
     200,
-    () => moveTo(rana, freeStart),
-    [
-      ["request.requestedStart", freeStart],
-      ["request.priceStatus", PRICE_STATUS.PROPOSED],
-    ]
+    () => moveTo(other, freeStart),
+    [["request.requestedStart", freeStart]]
+  );
+  await step("provider quotes the second job", 200, () =>
+    api("POST", secondReq("/quote"), provider, { price: "40.00" })
   );
   await step(
     "customer accepts the second job's quote",
     200,
-    () => api("POST", clashReq("/quote/accept"), rana),
+    () => api("POST", secondReq("/quote/accept"), other),
     [["request.status", REQUEST_STATUS.SCHEDULED]]
   );
   await step(
     "the second job's visit is at the new time",
     200,
-    () => api("GET", clashReq(""), rana),
+    () => api("GET", secondReq(""), other),
     [["request.visits.0.scheduledStart", freeStart]]
   );
   await step("refused: change the requested start once scheduled", 409, () =>
-    moveTo(rana, firstSlot)
+    moveTo(other, bookedAt)
   );
   const visit1 = text(list(detail, "request.visits")[0], "id");
   const newStart = text(
@@ -867,13 +917,13 @@ async function journey(): Promise<void> {
   // One event for the move: the repeated time wrote none.
   const moves = list(feed, "notifications").filter(
     (n) =>
-      at(n, "requestId") === clash &&
+      at(n, "requestId") === second &&
       at(n, "type") === JOB_EVENT_TYPE.REQUESTED_START_CHANGED
   );
   if (
     moves.length !== 1 ||
     at(moves[0], "actor") !== REQUEST_ACTOR_ROLE.CUSTOMER ||
-    at(moves[0], "details.from") !== firstSlot ||
+    at(moves[0], "details.from") !== bookedAt ||
     at(moves[0], "details.to") !== freeStart
   ) {
     throw new SmokeFailure(
@@ -929,7 +979,7 @@ async function journey(): Promise<void> {
     api("POST", `/notifications/${text(own, "id")}/read`, provider)
   );
   await step("refused: another customer opens the notification", 404, () =>
-    api("POST", `/notifications/${opened}/read`, rana)
+    api("POST", `/notifications/${opened}/read`, other)
   );
   await step("refused: opening an unknown notification", 404, () =>
     api("POST", `/notifications/${randomUUID()}/read`, provider)
@@ -974,53 +1024,76 @@ async function overlapChecks(): Promise<void> {
         ...extra,
       })
     );
-    const token = text(
-      await step(`overlap: login ${who}`, 200, () =>
-        api("POST", "/auth/login", null, { email, password: PASSWORD })
-      ),
-      "token"
-    );
-    return { id: text(registered, "user.id"), token };
+    // The token from register: a login per account would hit the auth
+    // rate limit (20 per 15 minutes) over a whole run.
+    return {
+      id: text(registered, "user.id"),
+      token: text(registered, "token"),
+    };
   };
   const provider = await register("provider", {
     becomeProvider: { categoryIds: [categoryId] },
   });
+  // A second provider, for a customer's bookings with two providers.
+  const provider2 = await register("provider2", {
+    becomeProvider: { categoryIds: [categoryId] },
+  });
   const alice = (await register("alice", {})).token;
   const bob = (await register("bob", {})).token;
-  await step("overlap: provider profile", 200, () =>
-    api("PATCH", "/providers/me", provider.token, {
-      bio: "Overlap-test plumber",
-      area: AREA,
-      isAccepting: true,
-    })
-  );
-  await step("overlap: provider working hours (07:00-21:00)", 200, () =>
-    api("PUT", "/providers/me/availability", provider.token, {
-      availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
-        weekday,
-        startTime: "07:00",
-        endTime: "21:00",
-      })),
-    })
-  );
+  const carol = (await register("carol", {})).token;
+  for (const [who, p] of [
+    ["provider", provider],
+    ["provider2", provider2],
+  ] as const) {
+    await step(`overlap: ${who} profile`, 200, () =>
+      api("PATCH", "/providers/me", p.token, {
+        bio: "Overlap-test plumber",
+        area: AREA,
+        isAccepting: true,
+      })
+    );
+    await step(`overlap: ${who} working hours (07:00-21:00)`, 200, () =>
+      api("PUT", "/providers/me/availability", p.token, {
+        availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          startTime: "07:00",
+          endTime: "21:00",
+        })),
+      })
+    );
+  }
 
   // One day per scenario, from 10 days out (a Beirut date is never behind it).
   let dayNo = 10;
   const nextDay = () =>
     new Date(Date.now() + dayNo++ * 86_400_000).toISOString().slice(0, 10);
-  const book = (token: string, day: string, time: string, minutes = 60) =>
+  const book = (
+    token: string,
+    day: string,
+    time: string,
+    minutes = 60,
+    providerId = provider.id
+  ) =>
     api("POST", "/requests", token, {
-      providerId: provider.id,
+      providerId,
       categoryId,
       addressText: "Hamra, overlap test",
       requestedStart: `${day}T${time}:00.000`,
       description: "Overlap test job",
       estimatedDurationMinutes: minutes,
     });
-  const booked = async (token: string, day: string, time: string, m = 60) =>
+  const booked = async (
+    token: string,
+    day: string,
+    time: string,
+    m = 60,
+    providerId = provider.id
+  ) =>
     text(
-      await step(`book ${day} ${time} (${m} min)`, 201, () =>
-        book(token, day, time, m)
+      await step(
+        `book ${day} ${time} (${m} min)${providerId === provider.id ? "" : " with provider2"}`,
+        201,
+        () => book(token, day, time, m, providerId)
       ),
       "request.id"
     );
@@ -1040,53 +1113,64 @@ async function overlapChecks(): Promise<void> {
       post(token, `/requests/${id}/quote/accept`)
     );
   };
-  // Refused booking or move: TIME_OVERLAP. Refused accept: still CONFLICT.
-  const overlap: Array<[string, unknown]> = [
-    ["error.code", ERROR_CODE.TIME_OVERLAP],
+  // Refused booking or move: CUSTOMER_TIME_CONFLICT over the customer's own
+  // booking (with its id), else SLOT_HELD over the provider's open visit or
+  // another customer's quote. Refused accept or reschedule: still CONFLICT.
+  const own = (requestId: string): Array<[string, unknown]> => [
+    ["error.code", ERROR_CODE.CUSTOMER_TIME_CONFLICT],
+    ["error.details.requestId", requestId],
   ];
+  const held: Array<[string, unknown]> = [["error.code", ERROR_CODE.SLOT_HELD]];
   const conflict: Array<[string, unknown]> = [["error.code", "CONFLICT"]];
 
-  // 1. The same time twice.
+  // 1. The same time twice, then with another provider.
   let day = nextDay();
-  await booked(alice, day, "10:00");
+  const twice = await booked(alice, day, "10:00");
   await step(
     "refused: the exact same time again",
     409,
     () => book(alice, day, "10:00"),
-    overlap
+    own(twice)
   );
+  await step(
+    "refused: the same time with another provider",
+    409,
+    () => book(alice, day, "10:30", 60, provider2.id),
+    own(twice)
+  );
+  await booked(alice, day, "11:00", 60, provider2.id);
 
   // 2. Partial overlap at either end.
   day = nextDay();
-  await booked(alice, day, "10:00");
+  const partial = await booked(alice, day, "10:00");
   await step(
     "refused: starts inside the existing one",
     409,
     () => book(alice, day, "10:30"),
-    overlap
+    own(partial)
   );
   await step(
     "refused: ends inside the existing one",
     409,
     () => book(alice, day, "09:30"),
-    overlap
+    own(partial)
   );
 
   // 3. Fully contained, and fully containing.
   day = nextDay();
-  await booked(alice, day, "10:00", 120);
+  const long = await booked(alice, day, "10:00", 120);
   await step(
     "refused: contained in the existing one",
     409,
     () => book(alice, day, "10:30", 30),
-    overlap
+    own(long)
   );
-  await booked(alice, day, "14:00", 30);
+  const short = await booked(alice, day, "14:00", 30);
   await step(
     "refused: contains the existing one",
     409,
     () => book(alice, day, "13:00", 180),
-    overlap
+    own(short)
   );
 
   // 4. Back to back is fine.
@@ -1109,7 +1193,13 @@ async function overlapChecks(): Promise<void> {
     "refused: another customer, over an open visit",
     409,
     () => book(bob, day, "10:30"),
-    overlap
+    held
+  );
+  await step(
+    "refused: another provider, over the customer's own visit",
+    409,
+    () => book(alice, day, "10:30", 60, provider2.id),
+    own(scheduled)
   );
   await step("cancel the scheduled request", 200, () =>
     post(alice, `/requests/${scheduled}/cancel`)
@@ -1125,7 +1215,7 @@ async function overlapChecks(): Promise<void> {
     "refused: move onto an open visit",
     409,
     () => moveTo(bob, mine, day, "10:30"),
-    overlap
+    held
   );
   await step("move to free time", 200, () => moveTo(bob, mine, day, "13:00"), [
     ["request.requestedStart", `${day}T13:00:00.000`],
@@ -1138,7 +1228,7 @@ async function overlapChecks(): Promise<void> {
     "refused: move onto own pending request",
     409,
     () => moveTo(bob, second, day, "14:00"),
-    overlap
+    own(mine)
   );
   await step("move clear of it", 200, () => moveTo(bob, second, day, "15:00"));
   // A visit reschedule onto another open visit is still refused at accept.
@@ -1200,31 +1290,346 @@ async function overlapChecks(): Promise<void> {
     () => book(alice, day, "10:00"),
     () => book(alice, day, "10:30"),
   ]);
-  // Two customers may both hold a pending request for one time; the first
-  // accept wins, the second gets the slot conflict.
+  day = nextDay();
+  await race("race: same customer, two providers, same time", "201,409", [
+    () => book(alice, day, "10:00"),
+    () => book(alice, day, "10:00", 60, provider2.id),
+  ]);
+  // 8. A quote holds the time (Fixify_booking_conflicts.md §4).
+  const statusOf = async (id: string, token: string) =>
+    text((await api("GET", `/requests/${id}`, token)).body, "request.status");
+  const expectStatus = async (
+    label: string,
+    id: string,
+    token: string,
+    status: string
+  ) =>
+    step(label, 200, () => api("GET", `/requests/${id}`, token), [
+      ["request.status", status],
+    ]);
+  // 4. Two customers may both request one time while nobody is quoted.
   day = nextDay();
   const a = await booked(alice, day, "10:00");
-  const b = await booked(bob, day, "10:00");
+  const b = await booked(bob, day, "10:30");
+  const bLater = await booked(bob, day, "12:00");
+  // 5. Quoting A rejects B's overlapping request, not B's later one.
   await quote(a);
-  await quote(b);
-  await step("first accept wins", 200, () =>
-    post(alice, `/requests/${a}/quote/accept`)
+  await expectStatus(
+    "B's overlapping request was rejected",
+    b,
+    bob,
+    "rejected"
+  );
+  await expectStatus(
+    "B's later request is still pending",
+    bLater,
+    bob,
+    "pending"
+  );
+  // 6. A third customer cannot book the held time.
+  await step(
+    "refused: a third customer, over a quote",
+    409,
+    () => book(carol, day, "10:15"),
+    held
+  );
+  // 7. A declines: the time is free again; B stays rejected and rebooks.
+  await step("A declines the quote", 200, () =>
+    post(alice, `/requests/${a}/quote/decline`)
+  );
+  await expectStatus("B stays rejected", b, bob, "rejected");
+  const b2 = await booked(bob, day, "10:30");
+  // 8. Re-quoting A with nobody else quoted rejects B's new request ...
+  await quote(a);
+  await expectStatus("B's new request was rejected", b2, bob, "rejected");
+  // ... and once someone else is quoted, A cannot be quoted again.
+  await step("A declines again", 200, () =>
+    post(alice, `/requests/${a}/quote/decline`)
+  );
+  const c = await booked(carol, day, "10:30");
+  await quote(c);
+  await expectStatus(
+    "A (declined) was rejected by C's quote",
+    a,
+    alice,
+    "rejected"
+  );
+  await step("refused: re-quote A after C was quoted", 409, () =>
+    post(provider.token, `/requests/${a}/quote`, { price: "25.00" })
+  );
+  // 17. Cancelling the quoted request frees the time.
+  await step("C cancels", 200, () => post(carol, `/requests/${c}/cancel`));
+  await booked(bob, day, "10:30");
+
+  // 18. A visit cannot be rescheduled onto a quoted time.
+  day = nextDay();
+  const job = await booked(alice, day, "14:00");
+  await accepted(job, alice);
+  const quoted = await booked(bob, day, "16:00");
+  await quote(quoted);
+  const jobVisit = text(
+    list(
+      await step("visit of the 14:00 job", 200, () =>
+        api("GET", `/requests/${job}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const moveVisit = `/requests/${job}/visits/${jobVisit}/reschedule`;
+  await step("propose 16:30 (a quote holds it)", 200, () =>
+    post(alice, moveVisit, { start: `${day}T16:30:00.000` })
   );
   await step(
-    "refused: second accept, slot taken",
+    "refused: accept onto a quoted time",
     409,
-    () => post(bob, `/requests/${b}/quote/accept`),
+    () => post(provider.token, `${moveVisit}/accept`),
     conflict
   );
+
+  // 21. Moving a request's time (RT1-RT6).
+  const lastEvent = async (label: string, id: string, token: string) =>
+    list(
+      await step(label, 200, () =>
+        api("GET", `/requests/${id}/timeline`, token)
+      ),
+      "timeline"
+    ).at(-1);
   day = nextDay();
-  const c = await booked(alice, day, "10:00");
-  const d = await booked(bob, day, "10:30");
-  await quote(c);
-  await quote(d);
-  await race("race: two accepts for overlapping times", "200,409", [
-    () => post(alice, `/requests/${c}/quote/accept`),
-    () => post(bob, `/requests/${d}/quote/accept`),
+  const rt = await booked(alice, day, "10:00");
+  await quote(rt);
+  await step(
+    "RT1 the same time again changes nothing",
+    200,
+    () => moveTo(alice, rt, day, "10:00"),
+    [
+      ["request.priceStatus", PRICE_STATUS.PROPOSED],
+      ["request.price", "25.00"],
+    ]
+  );
+  const bobQuoted = await booked(bob, day, "13:00");
+  await quote(bobQuoted);
+  await step(
+    "RT5 refused: move onto another customer's quote",
+    409,
+    () => moveTo(alice, rt, day, "13:30"),
+    held
+  );
+  const aliceElsewhere = await booked(alice, day, "15:00", 60, provider2.id);
+  await step(
+    "RT4 refused: move onto own booking with another provider",
+    409,
+    () => moveTo(alice, rt, day, "15:00"),
+    own(aliceElsewhere)
+  );
+  await step(
+    "RT2 move a quoted request: the quote is withdrawn",
+    200,
+    () => moveTo(alice, rt, day, "11:00"),
+    [
+      ["request.priceStatus", PRICE_STATUS.NONE],
+      ["request.price", null],
+    ]
+  );
+  const reset = await lastEvent("RT2 its timeline", rt, alice);
+  if (
+    JSON.stringify(at(reset, "details")) !==
+    JSON.stringify({
+      from: `${day}T10:00:00.000`,
+      to: `${day}T11:00:00.000`,
+      quoteReset: true,
+      previousPrice: "25.00",
+    })
+  ) {
+    throw new SmokeFailure(`RT2 event is wrong: ${JSON.stringify(reset)}`);
+  }
+  await step("RT2 the old time is free for another customer", 201, () =>
+    book(carol, day, "10:00")
+  );
+  const bobUnquoted = await booked(bob, day, "17:00");
+  await step("RT6 move onto another customer's unquoted request", 200, () =>
+    moveTo(alice, rt, day, "17:30")
+  );
+  await expectStatus("RT6 it stays pending", bobUnquoted, bob, "pending");
+  await quote(rt);
+  await expectStatus(
+    "RT6 quoting the moved request rejects it",
+    bobUnquoted,
+    bob,
+    "rejected"
+  );
+  const declined = await booked(alice, day, "19:00");
+  await quote(declined);
+  await step("RT3 decline the quote", 200, () =>
+    post(alice, `/requests/${declined}/quote/decline`)
+  );
+  await step(
+    "RT3 move a declined request: the quote state stays",
+    200,
+    () => moveTo(alice, declined, day, "19:30"),
+    [["request.priceStatus", PRICE_STATUS.DECLINED]]
+  );
+  const kept = await lastEvent("RT3 its timeline", declined, alice);
+  if (
+    at(kept, "details.quoteReset") !== false ||
+    at(kept, "details.previousPrice") !== undefined
+  ) {
+    throw new SmokeFailure(`RT3 event is wrong: ${JSON.stringify(kept)}`);
+  }
+
+  // 10. Two quotes on overlapping times at once: one wins.
+  day = nextDay();
+  const r1 = await booked(alice, day, "10:00");
+  const r2 = await booked(bob, day, "10:30");
+  await race("race: quote two overlapping requests", "200,409", [
+    () => post(provider.token, `/requests/${r1}/quote`, { price: "25.00" }),
+    () => post(provider.token, `/requests/${r2}/quote`, { price: "25.00" }),
   ]);
+  const states = [await statusOf(r1, alice), await statusOf(r2, bob)].sort();
+  await step(
+    "one is quoted, the other rejected",
+    200,
+    async () => ({ status: 200, body: { states: states.join(",") } }),
+    [["states", "pending,rejected"]]
+  );
+  // 11. A booking racing a quote for the same time: either the booking is
+  // refused, or it lands first and the quote rejects it.
+  day = nextDay();
+  const r3 = await booked(alice, day, "10:00");
+  const [quoteReply, bookReply] = await Promise.all([
+    post(provider.token, `/requests/${r3}/quote`, { price: "25.00" }),
+    book(carol, day, "10:00"),
+  ]);
+  const lateBooking =
+    bookReply.status === 201 ? text(bookReply.body, "request.id") : null;
+  const outcome =
+    quoteReply.status !== 200
+      ? "quote failed"
+      : lateBooking === null
+        ? text(bookReply.body, "error.code")
+        : await statusOf(lateBooking, carol);
+  await step(
+    "race: a booking and a quote for the same time",
+    200,
+    async () => ({ status: 200, body: { outcome } }),
+    [["outcome", lateBooking === null ? ERROR_CODE.SLOT_HELD : "rejected"]]
+  );
+}
+
+// Slot marks: GET /providers/:id/slots marks each slot with the caller's own
+// booking at an overlapping time, with any provider. Fresh accounts; times
+// inside the slot horizon.
+async function slotMarkChecks(): Promise<void> {
+  const run = Date.now();
+  const categoryId = at(
+    list(
+      await step("marks: categories", 200, () =>
+        api("GET", "/categories", null)
+      ),
+      "categories"
+    ).find((c) => at(c, "name") === "Plumber"),
+    "id"
+  );
+  const register = async (who: string, extra: Json) => {
+    const email = `marks-${run}-${who}@test.fixify`;
+    const registered = await step(`marks: register ${who}`, 201, () =>
+      api("POST", "/auth/register", null, {
+        fullName: `Marks ${who}`,
+        email,
+        phone: "+961 3 999 004",
+        password: PASSWORD,
+        ...extra,
+      })
+    );
+    // The token from register: a login per account would hit the auth
+    // rate limit (20 per 15 minutes) over a whole run.
+    return {
+      id: text(registered, "user.id"),
+      token: text(registered, "token"),
+    };
+  };
+  const asProvider = { becomeProvider: { categoryIds: [categoryId] } };
+  const p = await register("provider", asProvider);
+  const p2 = await register("provider2", asProvider);
+  const c1 = await register("customer1", {});
+  const c2 = await register("customer2", {});
+  for (const [who, provider] of [
+    ["provider", p],
+    ["provider2", p2],
+  ] as const) {
+    await step(`marks: ${who} working hours (07:00-21:00)`, 200, () =>
+      api("PUT", "/providers/me/availability", provider.token, {
+        availability: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          startTime: "07:00",
+          endTime: "21:00",
+        })),
+      })
+    );
+  }
+  const slotsAs = async (label: string, token: string) =>
+    list(
+      await step(label, 200, () =>
+        api("GET", `/providers/${p.id}/slots?durationMinutes=60`, token)
+      ),
+      "slots"
+    );
+  const marksOf = (slots: unknown[]) =>
+    slots.map((slot) => at(slot, "conflictRequestId"));
+  const allNull = async (label: string, token: string) => {
+    const marks = marksOf(await slotsAs(label, token));
+    if (marks.length === 0 || marks.some((mark) => mark !== null)) {
+      throw new SmokeFailure(`${label}: expected no marks: ${marks}`);
+    }
+  };
+  const t = text(
+    (await slotsAs("marks: P's slots (customer 1)", c1.token))[0],
+    "start"
+  );
+  const bookWithP2 = () =>
+    step("marks: customer 1 books provider 2 at P's first slot", 201, () =>
+      api("POST", "/requests", c1.token, {
+        providerId: p2.id,
+        categoryId,
+        addressText: "Hamra, marks test",
+        requestedStart: t,
+        description: "Marks test job",
+        estimatedDurationMinutes: 60,
+      })
+    ).then((body) => text(body, "request.id"));
+  // C1: customer 1's pending request with provider 2 marks P's slot at T.
+  const pending = await bookWithP2();
+  const marked = async (label: string, id: string) => {
+    const slots = await slotsAs(label, c1.token);
+    const first = slots[0];
+    if (
+      at(first, "start") !== t ||
+      at(first, "conflictRequestId") !== id ||
+      !marksOf(slots).includes(null)
+    ) {
+      throw new SmokeFailure(
+        `${label}: expected ${t} marked ${id}: ${JSON.stringify(slots)}`
+      );
+    }
+  };
+  await marked("marks: P's slots as customer 1 (pending request)", pending);
+  // C2: another customer, and the provider itself, see no marks.
+  await allNull("marks: P's slots as customer 2", c2.token);
+  await allNull("marks: P's own slots", p.token);
+  // C3: cancelled, the mark goes.
+  await step("marks: customer 1 cancels", 200, () =>
+    api("POST", `/requests/${pending}/cancel`, c1.token)
+  );
+  await allNull("marks: P's slots as customer 1 after the cancel", c1.token);
+  // C4: a booked visit marks it too.
+  const booked = await bookWithP2();
+  await step("marks: provider 2 quotes", 200, () =>
+    api("POST", `/requests/${booked}/quote`, p2.token, { price: "25.00" })
+  );
+  await step("marks: customer 1 accepts", 200, () =>
+    api("POST", `/requests/${booked}/quote/accept`, c1.token)
+  );
+  await marked("marks: P's slots as customer 1 (booked visit)", booked);
 }
 
 async function main(): Promise<void> {
@@ -1235,6 +1640,7 @@ async function main(): Promise<void> {
     );
     if (!args["overlap-only"]) await journey();
     await overlapChecks();
+    await slotMarkChecks();
     console.log(`\nsmoke: all ${stepNo} steps passed`);
   } catch (err) {
     console.log(

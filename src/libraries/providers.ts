@@ -17,8 +17,21 @@ import {
 } from "../models-db/providers";
 import { findCategoryIds } from "../models-db/categories";
 import { listOpenVisitsForProviders } from "../models-db/visits";
-import { beirutNow, wallClockToDate } from "../models-db/format-datetime";
-import { proposeSlots, SLOT_HORIZON_DAYS } from "./slot-rules";
+import {
+  listCustomerBusyWindows,
+  listQuotedPendingForProviders,
+} from "../models-db/requests";
+import {
+  beirutNow,
+  formatWallClock,
+  wallClockToDate,
+} from "../models-db/format-datetime";
+import {
+  markConflicts,
+  proposeSlots,
+  SLOT_HORIZON_DAYS,
+  type TimeWindow,
+} from "./slot-rules";
 import {
   findRatingSummariesForProviders,
   listRecentReviewsForProvider,
@@ -37,9 +50,12 @@ import {
 const PROFILE_REVIEW_LIMIT = 20;
 const NO_RATINGS: RatingSummary = { average: null, count: 0 };
 
+// conflictRequestId: the caller's own booking at an overlapping time, which
+// would make booking this slot a CUSTOMER_TIME_CONFLICT; null otherwise.
 export interface Slot {
   start: string;
   end: string;
+  conflictRequestId: string | null;
 }
 
 export interface ProviderMatch {
@@ -51,12 +67,13 @@ export interface ProviderMatch {
 }
 
 // Each provider's suggested slots (proposeSlots) from their weekly hours minus
-// open visits. Visits are loaded one day past the horizon because the booking
-// notice can push the first day to tomorrow.
+// the times held: open visits and quotes out (CLAUDE.md "Double-booking").
+// Both are loaded one day past the horizon because the booking notice can
+// push the first day to tomorrow. Requests with no quote out hold nothing.
 async function slotsForProviders(
   ids: readonly string[],
   durationMinutes: number
-): Promise<Map<string, Slot[]>> {
+): Promise<Map<string, TimeWindow[]>> {
   const now = beirutNow();
   const visitsUntil = new Date(
     Date.UTC(
@@ -65,27 +82,33 @@ async function slotsForProviders(
       now.getUTCDate() + SLOT_HORIZON_DAYS + 1
     )
   );
-  const [hours, visits] = await Promise.all([
+  const [hours, visits, quotes] = await Promise.all([
     listAvailability(ids),
     listOpenVisitsForProviders(ids, now, visitsUntil),
+    listQuotedPendingForProviders(ids, now, visitsUntil),
   ]);
+  const held = [
+    ...visits.map((visit) => ({
+      providerId: visit.providerId,
+      start: visit.scheduledStart,
+      end: visit.scheduledEnd,
+    })),
+    ...quotes,
+  ];
   return new Map(
     ids.map((id) => [
       id,
       proposeSlots(
         hours.filter((h) => h.providerId === id),
-        visits
-          .filter((visit) => visit.providerId === id)
-          .map((visit) => ({
-            start: wallClockToDate(visit.scheduledStart),
-            end: wallClockToDate(visit.scheduledEnd),
+        held
+          .filter((window) => window.providerId === id)
+          .map((window) => ({
+            start: wallClockToDate(window.start),
+            end: wallClockToDate(window.end),
           })),
         now,
         durationMinutes
-      ).map((slot) => ({
-        start: slot.start.toISOString().slice(0, 23),
-        end: slot.end.toISOString().slice(0, 23),
-      })),
+      ),
     ])
   );
 }
@@ -110,14 +133,23 @@ export async function listProvidersByCategory(
     provider,
     baseRate,
     rating: ratings.get(provider.id) ?? NO_RATINGS,
-    earliestSlot: slots.get(provider.id)?.[0]?.start ?? null,
+    earliestSlot: formatEarliest(slots.get(provider.id)),
   }));
   return sortMatches(matches, sort);
 }
 
+function formatEarliest(slots: TimeWindow[] | undefined): string | null {
+  const first = slots?.[0];
+  return first ? formatWallClock(first.start) : null;
+}
+
+// The provider's suggested slots, each marked with the caller's own booking
+// it overlaps (markConflicts). The provider looking at their own slots gets
+// no marks: those are their customers' times, not theirs.
 export async function getProviderSlots(
   providerId: string,
-  durationMinutes: number
+  durationMinutes: number,
+  callerId: string
 ): Promise<Slot[]> {
   const profile = await findProviderProfile(providerId);
   if (!profile) {
@@ -128,10 +160,26 @@ export async function getProviderSlots(
       "This provider is not currently accepting requests"
     );
   }
-  return (
+  const slots =
     (await slotsForProviders([providerId], durationMinutes)).get(providerId) ??
-    []
-  );
+    [];
+  const first = slots[0];
+  const last = slots.at(-1);
+  const busy =
+    callerId === providerId || !first || !last
+      ? []
+      : (await listCustomerBusyWindows(callerId, first.start, last.end)).map(
+          (window) => ({
+            requestId: window.requestId,
+            start: wallClockToDate(window.start),
+            end: wallClockToDate(window.end),
+          })
+        );
+  return markConflicts(slots, busy).map((slot) => ({
+    start: formatWallClock(slot.start),
+    end: formatWallClock(slot.end),
+    conflictRequestId: slot.conflictRequestId,
+  }));
 }
 
 export interface ProviderProfileDetails {

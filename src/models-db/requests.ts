@@ -12,6 +12,7 @@ import {
   type RequestStatus,
 } from "../constants/request-status";
 import { DEFAULT_VISIT_MINUTES } from "../constants/booking";
+import { OPEN_VISIT_STATUSES } from "../constants/visit-status";
 import { ConflictError, ERROR_CODE } from "../constants/errors";
 import type { ServiceType } from "../constants/service-type";
 import { PRICE_STATUS, type PriceStatus } from "../constants/price-status";
@@ -247,6 +248,42 @@ export async function lockRequestForUpdate(
   return row ? (row.status as RequestStatus) : null;
 }
 
+// Pending requests whose requested start is before the cutoff, oldest first.
+// A request with no requested start (booked before it was required) never
+// matches. No index serves it: it runs only in the expiry sweep, every few
+// minutes and off any request path, so a scan of requests is accepted.
+export async function findExpiredPendingRequestIds(
+  cutoff: Date,
+  limit: number
+): Promise<string[]> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM requests
+     WHERE status = ? AND requested_start < ?
+     ORDER BY requested_start, id
+     LIMIT ?`,
+    [REQUEST_STATUS.PENDING, cutoff, limit]
+  );
+  return rows.map((row) => String(row.id));
+}
+
+// Locks the request row if it is still pending with its requested start
+// before the cutoff; false when it no longer is (the customer moved the time,
+// or another action moved the request). A locking read, so it sees the latest
+// committed row and serialises with changeRequestedStart's guarded UPDATE.
+export async function lockExpiredPendingRequest(
+  conn: PoolConnection,
+  id: string,
+  cutoff: Date
+): Promise<boolean> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT id FROM requests
+     WHERE id = ? AND status = ? AND requested_start < ?
+     FOR UPDATE`,
+    [id, REQUEST_STATUS.PENDING, cutoff]
+  );
+  return rows.length === 1;
+}
+
 // Optimistic concurrency: the row changes only if it is still in the status
 // the caller validated against. Returns false when another writer moved it
 // first, so the caller can fail instead of overwriting that transition.
@@ -322,10 +359,10 @@ export async function updateQuoteState(
   return result.affectedRows === 1;
 }
 
-// A revision move on an in-progress job. applyRevision copies revised_price
-// into price (the customer accepted it) before revised_price is overwritten;
-// single-table SET assignments run left to right. Same optimistic guard as
-// updateQuoteState: false when the row no longer matches.
+// A revision move on an in-progress job. copyRevisionToPrice copies
+// revised_price into price (the customer accepted it) before revised_price is
+// overwritten; single-table SET assignments run left to right. Same
+// optimistic guard as updateQuoteState: false when the row no longer matches.
 export async function updateRevisedQuote(
   conn: PoolConnection,
   input: {
@@ -335,7 +372,7 @@ export async function updateRevisedQuote(
     toPriceStatus: PriceStatus;
     fromRevisedPrice: string | null;
     newRevisedPrice: string | null;
-    applyRevision: boolean;
+    copyRevisionToPrice: boolean;
   }
 ): Promise<boolean> {
   const [result] = await conn.query<ResultSetHeader>(
@@ -344,7 +381,7 @@ export async function updateRevisedQuote(
      WHERE id = ? AND status = ? AND price_status = ? AND revised_price <=> ?`,
     [
       input.toPriceStatus,
-      input.applyRevision,
+      input.copyRevisionToPrice,
       input.newRevisedPrice,
       input.id,
       input.status,
@@ -369,34 +406,136 @@ export async function withdrawPendingRevision(
   );
 }
 
-// The customer's new time for a job not yet scheduled. Same optimistic
-// contract as updateRequestStatus: false when the request left the status or
-// its time changed since the caller read it.
+// The customer's new time for a job not yet scheduled, with the quote state
+// it leaves (the caller resets a proposed quote). Same optimistic contract as
+// updateRequestStatus: false when the request left the status, or its time or
+// quote changed since the caller read it.
 export async function updateRequestedStart(
   conn: PoolConnection,
   input: {
     id: string;
     status: RequestStatus;
     fromRequestedStart: Date | null;
+    fromPriceStatus: PriceStatus;
+    fromPrice: string | null;
     requestedStart: Date;
+    priceStatus: PriceStatus;
+    price: string | null;
   }
 ): Promise<boolean> {
   const [result] = await conn.query<ResultSetHeader>(
-    `UPDATE requests SET requested_start = ?
-     WHERE id = ? AND status = ? AND requested_start <=> ?`,
-    [input.requestedStart, input.id, input.status, input.fromRequestedStart]
+    `UPDATE requests SET requested_start = ?, price_status = ?, price = ?
+     WHERE id = ? AND status = ? AND requested_start <=> ?
+       AND price_status = ? AND price <=> ?`,
+    [
+      input.requestedStart,
+      input.priceStatus,
+      input.price,
+      input.id,
+      input.status,
+      input.fromRequestedStart,
+      input.fromPriceStatus,
+      input.fromPrice,
+    ]
   );
   return result.affectedRows === 1;
 }
 
-// Whether this customer already has a pending request to this provider whose
-// [requested_start, requested_start + duration) overlaps [start, end), other
-// than excludeRequestId (the request being moved). A request nobody estimated
-// counts DEFAULT_VISIT_MINUTES, as its visit would. Run it after
-// lockProviderForUpdate. Served by idx_req_customer_status.
-export async function hasOverlappingPendingRequest(
+// The end of a pending request's time, [requested_start, end): a request
+// nobody estimated counts DEFAULT_VISIT_MINUTES, as its visit would. Takes
+// DEFAULT_VISIT_MINUTES as its one parameter. A request with no requested
+// start has no time and never matches a comparison with it.
+const REQUEST_END_SQL = `DATE_ADD(requested_start, INTERVAL COALESCE(estimated_duration_minutes, ?) MINUTE)`;
+
+// One of this customer's own bookings, with any provider, whose time overlaps
+// [start, end): a pending request, or an open visit of their request. Returns
+// that request's id, or null. excludeRequestId is the request being moved.
+// Run it after lockUserForUpdate on the customer. Served by
+// idx_req_customer_status, then the fk_visits_request index for the visits.
+export async function findCustomerTimeConflict(
   conn: PoolConnection,
   customerId: string,
+  start: Date,
+  end: Date,
+  excludeRequestId: string | null
+): Promise<string | null> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `(SELECT id FROM requests
+      WHERE customer_id = ? AND status = ?
+        AND requested_start < ? AND ${REQUEST_END_SQL} > ?
+        AND NOT (id <=> ?))
+     UNION ALL
+     (SELECT r.id FROM visits v JOIN requests r ON r.id = v.request_id
+      WHERE r.customer_id = ? AND v.status IN (?)
+        AND v.scheduled_start < ? AND v.scheduled_end > ?
+        AND NOT (r.id <=> ?))
+     LIMIT 1`,
+    [
+      customerId,
+      REQUEST_STATUS.PENDING,
+      end,
+      DEFAULT_VISIT_MINUTES,
+      start,
+      excludeRequestId,
+      customerId,
+      OPEN_VISIT_STATUSES,
+      end,
+      start,
+      excludeRequestId,
+    ]
+  );
+  const row = rows[0];
+  return row ? String(row.id) : null;
+}
+
+// Whether another pending request of this provider with a quote out
+// (price_status proposed) overlaps [start, end): that quote holds the time.
+// excludeRequestId: the request being quoted or accepted. Run it after
+// lockProviderForUpdate. Served by idx_req_provider_status.
+// The customer's own bookings, with any provider, whose time overlaps
+// [from, to): pending requests and open visits, the same windows as
+// findCustomerTimeConflict, so the slot marks and that 409 agree. A plain
+// read with no lock: the marks are advisory, booking still runs the check.
+// Beirut wall-clock strings. Served by idx_req_customer_status, then the
+// fk_visits_request index for the visits.
+export async function listCustomerBusyWindows(
+  customerId: string,
+  from: Date,
+  to: Date
+): Promise<Array<{ requestId: string; start: string; end: string }>> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `(SELECT id AS request_id, requested_start AS start_at,
+             ${REQUEST_END_SQL} AS end_at
+      FROM requests
+      WHERE customer_id = ? AND status = ?
+        AND requested_start < ? AND ${REQUEST_END_SQL} > ?)
+     UNION ALL
+     (SELECT r.id, v.scheduled_start, v.scheduled_end
+      FROM visits v JOIN requests r ON r.id = v.request_id
+      WHERE r.customer_id = ? AND v.status IN (?)
+        AND v.scheduled_start < ? AND v.scheduled_end > ?)`,
+    [
+      DEFAULT_VISIT_MINUTES,
+      customerId,
+      REQUEST_STATUS.PENDING,
+      to,
+      DEFAULT_VISIT_MINUTES,
+      from,
+      customerId,
+      OPEN_VISIT_STATUSES,
+      to,
+      from,
+    ]
+  );
+  return rows.map((row) => ({
+    requestId: String(row.request_id),
+    start: formatMysqlDateTime(String(row.start_at)),
+    end: formatMysqlDateTime(String(row.end_at)),
+  }));
+}
+
+export async function hasOverlappingQuotedRequest(
+  conn: PoolConnection,
   providerId: string,
   start: Date,
   end: Date,
@@ -404,15 +543,14 @@ export async function hasOverlappingPendingRequest(
 ): Promise<boolean> {
   const [rows] = await conn.query<RowDataPacket[]>(
     `SELECT 1 FROM requests
-     WHERE customer_id = ? AND status = ? AND provider_id = ?
-       AND requested_start < ?
-       AND DATE_ADD(requested_start, INTERVAL COALESCE(estimated_duration_minutes, ?) MINUTE) > ?
+     WHERE provider_id = ? AND status = ? AND price_status = ?
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?
        AND NOT (id <=> ?)
      LIMIT 1`,
     [
-      customerId,
-      REQUEST_STATUS.PENDING,
       providerId,
+      REQUEST_STATUS.PENDING,
+      PRICE_STATUS.PROPOSED,
       end,
       DEFAULT_VISIT_MINUTES,
       start,
@@ -420,6 +558,93 @@ export async function hasOverlappingPendingRequest(
     ]
   );
   return rows.length > 0;
+}
+
+// Quotes that never went out or were declined: the pending requests a new
+// quote on an overlapping time rejects.
+const UNQUOTED_PRICE_STATUSES = [PRICE_STATUS.NONE, PRICE_STATUS.DECLINED];
+
+// This provider's pending requests with no quote out whose time overlaps
+// [start, end), other than the request being quoted. A plain read: run it
+// after lockProviderForUpdate, so no booking or quote with this provider can
+// commit in between. Ordered by id, so concurrent writers lock rows in one
+// order. Served by idx_req_provider_status.
+export async function findAutoRejectCandidates(
+  conn: PoolConnection,
+  providerId: string,
+  start: Date,
+  end: Date,
+  excludeRequestId: string
+): Promise<string[]> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT id FROM requests
+     WHERE provider_id = ? AND status = ? AND price_status IN (?)
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?
+       AND id <> ?
+     ORDER BY id`,
+    [
+      providerId,
+      REQUEST_STATUS.PENDING,
+      UNQUOTED_PRICE_STATUSES,
+      end,
+      DEFAULT_VISIT_MINUTES,
+      start,
+      excludeRequestId,
+    ]
+  );
+  return rows.map((row) => String(row.id));
+}
+
+// Rejects one request by primary key if it is still pending with no quote
+// out; one row per call, never a range UPDATE, so it locks no other row.
+// false when it no longer qualifies (cancelled or expired meanwhile).
+export async function rejectIfUnquoted(
+  conn: PoolConnection,
+  id: string
+): Promise<boolean> {
+  const [result] = await conn.query<ResultSetHeader>(
+    `UPDATE requests
+     SET status = ?, responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP(3))
+     WHERE id = ? AND status = ? AND price_status IN (?)`,
+    [
+      REQUEST_STATUS.REJECTED,
+      id,
+      REQUEST_STATUS.PENDING,
+      UNQUOTED_PRICE_STATUSES,
+    ]
+  );
+  return result.affectedRows === 1;
+}
+
+// The times held by these providers' quotes (pending, price_status proposed)
+// that overlap [from, to), for the slot list. Beirut wall-clock strings.
+// Served by idx_req_provider_status.
+export async function listQuotedPendingForProviders(
+  providerIds: readonly string[],
+  from: Date,
+  to: Date
+): Promise<Array<{ providerId: string; start: string; end: string }>> {
+  if (providerIds.length === 0) return [];
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT provider_id, requested_start, ${REQUEST_END_SQL} AS requested_end
+     FROM requests
+     WHERE provider_id IN (?) AND status = ? AND price_status = ?
+       AND requested_start < ? AND ${REQUEST_END_SQL} > ?`,
+    [
+      DEFAULT_VISIT_MINUTES,
+      providerIds,
+      REQUEST_STATUS.PENDING,
+      PRICE_STATUS.PROPOSED,
+      to,
+      DEFAULT_VISIT_MINUTES,
+      from,
+    ]
+  );
+  return rows.map((row) => ({
+    providerId: String(row.provider_id),
+    start: formatMysqlDateTime(String(row.requested_start)),
+    end: formatMysqlDateTime(String(row.requested_end)),
+  }));
 }
 
 export async function findRequestById(id: string): Promise<Request | null> {

@@ -9,15 +9,23 @@ import {
 // the server. Exhaustive over JobEventType, so a new event type does not
 // compile until it is listed. request_created lists nothing: its intake
 // fields (intakeSessionId, aiStatusAtBooking, usedDiagnosis, partsSeeded) are
-// internal.
+// internal. request_auto_rejected keeps byRequestId internal: it is another
+// customer's request.
 export const PUBLIC_DETAILS: Record<JobEventType, readonly string[]> = {
   [JOB_EVENT_TYPE.REQUEST_CREATED]: [],
   [JOB_EVENT_TYPE.REQUEST_REJECTED]: [],
+  [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED]: ["reason"],
   [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from"],
+  [JOB_EVENT_TYPE.REQUEST_EXPIRED]: [],
   [JOB_EVENT_TYPE.REQUEST_STARTED]: ["visitId"],
   [JOB_EVENT_TYPE.REQUEST_COMPLETED]: ["visitId"],
   [JOB_EVENT_TYPE.REQUEST_PAID]: ["price"],
-  [JOB_EVENT_TYPE.REQUESTED_START_CHANGED]: ["from", "to"],
+  [JOB_EVENT_TYPE.REQUESTED_START_CHANGED]: [
+    "from",
+    "to",
+    "quoteReset",
+    "previousPrice",
+  ],
   [JOB_EVENT_TYPE.QUOTE_PROPOSED]: ["price", "revisedPrice", "reason"],
   [JOB_EVENT_TYPE.QUOTE_ACCEPTED]: ["price"],
   [JOB_EVENT_TYPE.QUOTE_DECLINED]: ["declinedPrice"],
@@ -59,7 +67,9 @@ export function publicDetails(
 }
 
 // Who acted, as a role on the request; never a user id. null when the account
-// is gone (job_events.actor_user_id is SET NULL on delete).
+// is gone (job_events.actor_user_id is SET NULL on delete) or the server acted
+// (request_expired). A null actor is never the reader, so both parties' feeds
+// show it.
 export function actorRole(
   actorUserId: string | null,
   request: { customerId: string; providerId: string }

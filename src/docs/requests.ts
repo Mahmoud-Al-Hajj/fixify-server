@@ -15,7 +15,7 @@ import { VISIT_STATUS } from "../constants/visit-status";
 import type { toMessageView } from "../controllers/intake";
 import type { toRequestPhotoView } from "../controllers/requests";
 import { MAX_PHOTOS_PER_REQUEST } from "../libraries/request-photos";
-import type { IssueCard } from "../libraries/requests";
+import type { IssueCard } from "../libraries/request-reads";
 import { MAX_PHOTOS } from "../middlewares/upload";
 import type { RequestItem } from "../models-db/request-items";
 import type { NamedRequest, Request } from "../models-db/requests";
@@ -384,7 +384,7 @@ export const requestsPaths: Paths = {
       summary: "Book a provider",
       description: whoCanCall(
         "any signed-in user, as the customer (not with themselves)",
-        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending; nothing is reserved until the customer accepts a quote. A provider who is not accepting jobs is a 409; a session already booked is a 409.`
+        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending and holds no time until the provider quotes it. 409 CUSTOMER_TIME_CONFLICT: you already have a pending request or booked visit at an overlapping time, with any provider (error.details.requestId). 409 SLOT_HELD: the provider's open visit or another quote holds that time. A provider who is not accepting jobs is a 409; a session already booked is a 409.`
       ),
       requestBody: jsonBody(createRequestSchema, {
         shownAs: {
@@ -512,7 +512,7 @@ export const requestsPaths: Paths = {
       "cancelRequest",
       "Cancel a job",
       "the customer while pending; either party once scheduled or in progress",
-      "Cancels every open visit, which frees its slot, and withdraws a revised quote that is waiting; the agreed price stays."
+      "Cancels every open visit, which frees its slot, and withdraws a revised quote that is waiting; the agreed price stays. The server also cancels a pending request on its own 24 hours after its requestedStart (event request_expired, no actor)."
     ),
   },
   "/requests/{id}/start": {
@@ -520,7 +520,7 @@ export const requestsPaths: Paths = {
       "startRequest",
       "Start the next visit",
       "the assigned provider",
-      "On a scheduled job this starts the job; on a job in progress it starts the follow-up visit. Only one visit is in progress at a time."
+      "On a scheduled job this starts the job; on a job in progress it starts the follow-up visit. Only one visit is in progress at a time. A start more than 24 hours before the visit's scheduledStart is a 409 CONFLICT (propose a new time instead); a late start is allowed."
     ),
   },
   "/requests/{id}/complete": {
@@ -546,7 +546,7 @@ export const requestsPaths: Paths = {
       summary: "Propose a price",
       description: whoCanCall(
         "the assigned provider",
-        'On a pending job: the quote, with no reason. On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. "Price must be greater than 0".'
+        `On a pending job: the quote, with no reason. It holds the request's time: 409 SLOT_HELD if an open visit or another quote overlaps it, 409 REQUESTED_START_PASSED if the requested start has passed. The provider's other pending requests at an overlapping time with no quote out are rejected (event request_auto_rejected, details.reason SLOT_TAKEN). On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. "Price must be greater than 0".`
       ),
       parameters: REQUEST_ID,
       requestBody: jsonBody(proposeQuoteSchema, {
@@ -597,7 +597,7 @@ export const requestsPaths: Paths = {
       summary: "Choose another start time",
       description: whoCanCall(
         "the customer",
-        "Only while pending. The time must be in the future and fit the provider's working hours; it reserves nothing, and a proposed quote stands. Use it when accepting a quote says the slot was taken."
+        "Only while pending. The time must be in the future and fit the provider's working hours, and is checked like a booking: 409 CUSTOMER_TIME_CONFLICT (your own overlapping booking, error.details.requestId) or 409 SLOT_HELD (the provider's visit or another quote). A proposed quote is withdrawn (priceStatus none, price null) and the provider quotes again; the event requested_start_changed says quoteReset and previousPrice. The same time again changes nothing. Use it when accepting a quote says the slot was taken."
       ),
       parameters: REQUEST_ID,
       requestBody: jsonBody(changeRequestedStartSchema, {
