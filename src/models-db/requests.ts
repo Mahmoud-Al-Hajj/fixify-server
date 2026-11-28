@@ -406,22 +406,37 @@ export async function withdrawPendingRevision(
   );
 }
 
-// The customer's new time for a job not yet scheduled. Same optimistic
-// contract as updateRequestStatus: false when the request left the status or
-// its time changed since the caller read it.
+// The customer's new time for a job not yet scheduled, with the quote state
+// it leaves (the caller resets a proposed quote). Same optimistic contract as
+// updateRequestStatus: false when the request left the status, or its time or
+// quote changed since the caller read it.
 export async function updateRequestedStart(
   conn: PoolConnection,
   input: {
     id: string;
     status: RequestStatus;
     fromRequestedStart: Date | null;
+    fromPriceStatus: PriceStatus;
+    fromPrice: string | null;
     requestedStart: Date;
+    priceStatus: PriceStatus;
+    price: string | null;
   }
 ): Promise<boolean> {
   const [result] = await conn.query<ResultSetHeader>(
-    `UPDATE requests SET requested_start = ?
-     WHERE id = ? AND status = ? AND requested_start <=> ?`,
-    [input.requestedStart, input.id, input.status, input.fromRequestedStart]
+    `UPDATE requests SET requested_start = ?, price_status = ?, price = ?
+     WHERE id = ? AND status = ? AND requested_start <=> ?
+       AND price_status = ? AND price <=> ?`,
+    [
+      input.requestedStart,
+      input.priceStatus,
+      input.price,
+      input.id,
+      input.status,
+      input.fromRequestedStart,
+      input.fromPriceStatus,
+      input.fromPrice,
+    ]
   );
   return result.affectedRows === 1;
 }

@@ -1387,6 +1387,96 @@ async function overlapChecks(): Promise<void> {
     conflict
   );
 
+  // 21. Moving a request's time (RT1-RT6).
+  const lastEvent = async (label: string, id: string, token: string) =>
+    list(
+      await step(label, 200, () =>
+        api("GET", `/requests/${id}/timeline`, token)
+      ),
+      "timeline"
+    ).at(-1);
+  day = nextDay();
+  const rt = await booked(alice, day, "10:00");
+  await quote(rt);
+  await step(
+    "RT1 the same time again changes nothing",
+    200,
+    () => moveTo(alice, rt, day, "10:00"),
+    [
+      ["request.priceStatus", PRICE_STATUS.PROPOSED],
+      ["request.price", "25.00"],
+    ]
+  );
+  const bobQuoted = await booked(bob, day, "13:00");
+  await quote(bobQuoted);
+  await step(
+    "RT5 refused: move onto another customer's quote",
+    409,
+    () => moveTo(alice, rt, day, "13:30"),
+    held
+  );
+  const aliceElsewhere = await booked(alice, day, "15:00", 60, provider2.id);
+  await step(
+    "RT4 refused: move onto own booking with another provider",
+    409,
+    () => moveTo(alice, rt, day, "15:00"),
+    own(aliceElsewhere)
+  );
+  await step(
+    "RT2 move a quoted request: the quote is withdrawn",
+    200,
+    () => moveTo(alice, rt, day, "11:00"),
+    [
+      ["request.priceStatus", PRICE_STATUS.NONE],
+      ["request.price", null],
+    ]
+  );
+  const reset = await lastEvent("RT2 its timeline", rt, alice);
+  if (
+    JSON.stringify(at(reset, "details")) !==
+    JSON.stringify({
+      from: `${day}T10:00:00.000`,
+      to: `${day}T11:00:00.000`,
+      quoteReset: true,
+      previousPrice: "25.00",
+    })
+  ) {
+    throw new SmokeFailure(`RT2 event is wrong: ${JSON.stringify(reset)}`);
+  }
+  await step("RT2 the old time is free for another customer", 201, () =>
+    book(carol, day, "10:00")
+  );
+  const bobUnquoted = await booked(bob, day, "17:00");
+  await step("RT6 move onto another customer's unquoted request", 200, () =>
+    moveTo(alice, rt, day, "17:30")
+  );
+  await expectStatus("RT6 it stays pending", bobUnquoted, bob, "pending");
+  await quote(rt);
+  await expectStatus(
+    "RT6 quoting the moved request rejects it",
+    bobUnquoted,
+    bob,
+    "rejected"
+  );
+  const declined = await booked(alice, day, "19:00");
+  await quote(declined);
+  await step("RT3 decline the quote", 200, () =>
+    post(alice, `/requests/${declined}/quote/decline`)
+  );
+  await step(
+    "RT3 move a declined request: the quote state stays",
+    200,
+    () => moveTo(alice, declined, day, "19:30"),
+    [["request.priceStatus", PRICE_STATUS.DECLINED]]
+  );
+  const kept = await lastEvent("RT3 its timeline", declined, alice);
+  if (
+    at(kept, "details.quoteReset") !== false ||
+    at(kept, "details.previousPrice") !== undefined
+  ) {
+    throw new SmokeFailure(`RT3 event is wrong: ${JSON.stringify(kept)}`);
+  }
+
   // 10. Two quotes on overlapping times at once: one wins.
   day = nextDay();
   const r1 = await booked(alice, day, "10:00");

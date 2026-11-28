@@ -450,9 +450,13 @@ export async function markRequestPaid(
 }
 
 // The customer moves the time of a job not yet scheduled, e.g. after quote
-// acceptance found the slot taken. It reserves nothing (acceptance still runs
-// reserveSlot) and leaves the quote as it is. The same time again changes
-// nothing, so a double tap or a retry gets the current request.
+// acceptance found the slot taken. The new time passes the same checks as a
+// booking (assertRequestTimeFree, this request excluded). A proposed quote was
+// for the old time: it is withdrawn (price_status none, price cleared), which
+// releases the time it held, and the provider quotes again. A declined or
+// absent quote is left as it is. Never rejects other requests; only a quote
+// does. The same time again changes nothing, so a double tap or a retry gets
+// the current request.
 export async function changeRequestedStart(
   requestId: string,
   actorUserId: string,
@@ -484,6 +488,7 @@ export async function changeRequestedStart(
   }
   const minutes = request.estimatedDurationMinutes ?? DEFAULT_VISIT_MINUTES;
   const end = new Date(start.getTime() + minutes * 60_000);
+  const quoteReset = request.priceStatus === PRICE_STATUS.PROPOSED;
   if (
     !fitsWorkingHours(await listAvailability([request.providerId]), start, end)
   ) {
@@ -507,7 +512,11 @@ export async function changeRequestedStart(
       id: request.id,
       status: REQUEST_STATUS.PENDING,
       fromRequestedStart: from,
+      fromPriceStatus: request.priceStatus,
+      fromPrice: request.price,
       requestedStart: start,
+      priceStatus: quoteReset ? PRICE_STATUS.NONE : request.priceStatus,
+      price: quoteReset ? null : request.price,
     });
     if (!changed) {
       throw new ConflictError(CHANGED_CONCURRENTLY_MESSAGE);
@@ -518,12 +527,16 @@ export async function changeRequestedStart(
       actorUserId,
       eventType: JOB_EVENT_TYPE.REQUESTED_START_CHANGED,
       // from is absent only on a request booked before requestedStart was
-      // required.
+      // required; previousPrice only when a proposed quote was withdrawn.
       payload: {
         ...(request.requestedStart === null
           ? {}
           : { from: request.requestedStart }),
         to: formatWallClock(start),
+        quoteReset,
+        ...(quoteReset && request.price !== null
+          ? { previousPrice: request.price }
+          : {}),
       },
     });
   });

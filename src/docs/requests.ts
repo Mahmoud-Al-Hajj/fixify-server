@@ -597,7 +597,7 @@ export const requestsPaths: Paths = {
       summary: "Choose another start time",
       description: whoCanCall(
         "the customer",
-        "Only while pending. The time must be in the future and fit the provider's working hours; it reserves nothing, and a proposed quote stands. Use it when accepting a quote says the slot was taken."
+        "Only while pending. The time must be in the future and fit the provider's working hours, and is checked like a booking: 409 CUSTOMER_TIME_CONFLICT (your own overlapping booking, error.details.requestId) or 409 SLOT_HELD (the provider's visit or another quote). A proposed quote is withdrawn (priceStatus none, price null) and the provider quotes again; the event requested_start_changed says quoteReset and previousPrice. The same time again changes nothing. Use it when accepting a quote says the slot was taken."
       ),
       parameters: REQUEST_ID,
       requestBody: jsonBody(changeRequestedStartSchema, {
