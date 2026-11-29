@@ -18,8 +18,8 @@ parts list, quote prices, and reject, schedule, and complete jobs. Both are rows
 `users`; a provider additionally has a `providers` row.
 
 **Customer and provider never message each other through the app.** When the customer
-needs to reach the provider, the client opens the phone dialer with the provider's
-number. The intake "chat" is between the customer and the AI only.
+needs to reach the other party, the client opens the phone dialer with their number
+(`otherPartyPhone`, see Security). The intake "chat" is between the customer and the AI only.
 
 **The central domain rule.** Every review is structurally tied to a completed job. A review
 cannot exist without a request that reached `completed`, and each request is reviewable at
@@ -409,8 +409,8 @@ Stopping is correct behaviour, not failure. Stop when:
 - A new status value, service type, or enum member seems necessary.
 - A task would need a second AI call, or would make AI output final without a human
   confirming it.
-- A task would expose one party's contact details to the other in a way not described
-  here (for example, the customer's phone number to the provider).
+- A task would expose a contact detail other than the phone number to the other party,
+  or expose the phone number anywhere beyond what Security describes.
 
 Do not resolve ambiguity by picking the likelier option. Ask focused questions with the
 options laid out.
@@ -651,10 +651,12 @@ For both:
 - An intake session belongs to its customer. A provider may read a session's messages and
   photos only through a request that is assigned to them; no endpoint returns a session
   to anyone else.
-- The provider's phone number is returned to the customer on the provider profile and on
-  the customer's own requests, so the client can place the call. It is the only contact
-  detail exposed across the two roles; select it explicitly, never by returning the whole
-  `users` row.
+- Each party's phone number is returned to the other so the client can place the call:
+  the provider's on the provider profile, and the other party's as `otherPartyPhone` on
+  the request reads (list, detail, visit actions) (decided 2026-11-29). It is the only
+  contact detail exposed across the two roles. Select it explicitly, never by returning
+  the whole `users` row, and never on the base `Request`, which writes and bare
+  responses pass around.
 - Secrets come from environment variables via a single typed config module that fails
   loudly at startup if a required variable is missing. No `process.env` access scattered
   through the codebase, no fallback defaults for secrets. The one exception is AI: it is

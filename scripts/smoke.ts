@@ -616,7 +616,10 @@ async function journey(): Promise<void> {
     () => api("POST", req("/quote/accept"), customer),
     [
       ["request.status", REQUEST_STATUS.SCHEDULED],
-      ["request.providerPhone", "+961 3 999 002"],
+      // A bare response carries no phone, in either field.
+      ["request.providerPhone", undefined],
+      ["request.customerPhone", undefined],
+      ["request.otherPartyPhone", undefined],
     ]
   );
   await step("refused: review before completion", 409, () =>
@@ -624,9 +627,9 @@ async function journey(): Promise<void> {
   );
 
   // Each party sees the trade and the other party's name.
-  for (const [role, token, otherName] of [
-    [REQUEST_ACTOR_ROLE.CUSTOMER, customer, "Smoke provider"],
-    [REQUEST_ACTOR_ROLE.PROVIDER, provider, "Smoke customer"],
+  for (const [role, token, otherName, otherPhone] of [
+    [REQUEST_ACTOR_ROLE.CUSTOMER, customer, "Smoke provider", "+961 3 999 002"],
+    [REQUEST_ACTOR_ROLE.PROVIDER, provider, "Smoke customer", "+961 3 999 001"],
   ] as const) {
     const listed = list(
       await step(`requests list (${role})`, 200, () =>
@@ -637,7 +640,7 @@ async function journey(): Promise<void> {
     if (
       at(listed, "categoryName") !== "Plumber" ||
       at(listed, "otherPartyName") !== otherName ||
-      at(listed, "providerPhone") !== "+961 3 999 002"
+      at(listed, "otherPartyPhone") !== otherPhone
     ) {
       throw new SmokeFailure(
         `the ${role} list shows the wrong names: ${JSON.stringify(listed)}`
@@ -651,6 +654,8 @@ async function journey(): Promise<void> {
     [
       ["request.categoryName", "Plumber"],
       ["request.otherPartyName", "Smoke customer"],
+      ["request.otherPartyPhone", "+961 3 999 001"],
+      ["request.customerPhone", undefined],
     ]
   );
   const detail = await step(
@@ -660,6 +665,8 @@ async function journey(): Promise<void> {
     [
       ["request.categoryName", "Plumber"],
       ["request.otherPartyName", "Smoke provider"],
+      ["request.otherPartyPhone", "+961 3 999 002"],
+      ["request.providerPhone", undefined],
     ]
   );
 
