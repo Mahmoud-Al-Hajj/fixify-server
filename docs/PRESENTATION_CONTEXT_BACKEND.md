@@ -549,8 +549,9 @@ transaction under the provider row lock (`src/routes/providers.schema.ts`;
 
 1. `earliest = now + 120 min` (notice).
 2. For each of the next **7 days**: that weekday's windows, trimmed to start no earlier than
-   `earliest`, minus each **open** visit of the provider (`subtract`), keeping pieces at least
-   `durationMinutes` long (`computeFreeWindows`, :32-67).
+   `earliest`, minus each time the provider has held (`subtract`): an **open** visit, or a
+   **pending request with a quote out** (`requested_start` + `COALESCE(estimated_duration_minutes, 60)`),
+   keeping pieces at least `durationMinutes` long (`computeFreeWindows`, :32-66).
 3. Within each free window, candidate starts on a **30-minute grid** where `start + duration`
    still fits; every such start, no per-day or total cap, earliest first (`proposeSlots`, :107-131).
 4. Duration = `durationMinutes` query param (default 60, 15–1440).
@@ -770,7 +771,7 @@ weekday when Elie has hours.
 | 3 | Rana | Ask for the diagnosis | `POST /intake-sessions/{id}/analysis` → 202, then the app polls `GET /intake-sessions/{id}` | one Gemini call in the background; hedge after 12 s, timeout 45 s; output validated by zod |
 | 4 | Rana | Read the diagnosis: title, explanation, safety note, observations (with boxes on the photo, if the app draws them), parts | same `GET` | `ai_diagnosis` stored unedited; `categoryId` added by the server |
 | 5 | Rana | See recommended electricians | `GET /providers?categoryId=…&durationMinutes=…` | matching is SQL + a deterministic sort, not AI |
-| 6 | Rana | Open Elie, pick a suggested slot | `GET /providers/{id}`, `GET /providers/{id}/slots` | slots = working hours minus open visits, 30-min grid |
+| 6 | Rana | Open Elie, pick a suggested slot | `GET /providers/{id}`, `GET /providers/{id}/slots` | slots = working hours minus held times (open visits, quoted requests), 30-min grid |
 | 7 | Rana | Enter the address (map pin) and book | `POST /requests` with `intakeSessionId` | server derives description, duration and service type, and copies the AI parts into `request_items`; status `pending` |
 | 8 | Elie | Log in, open the new job | `GET /requests?role=provider`, `GET /requests/{id}/issue-card` | issue card = description + diagnosis + conversation + photos + parts |
 | 9 | Elie | Edit the parts list | `PUT /requests/{id}/items` | edited rows become `source = provider` |
