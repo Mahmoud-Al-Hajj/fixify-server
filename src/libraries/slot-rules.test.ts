@@ -95,7 +95,7 @@ test("a visit touching a window edge exactly leaves the window whole", () => {
   );
 });
 
-// proposeSlots: 30-minute grid, 2-hour notice, 3 per day, 10 in total.
+// proposeSlots: every start on the 30-minute grid, 2-hour notice, 7 days.
 const starts = (slots: TimeWindow[]) =>
   slots.map((s) => s.start.toISOString().slice(0, 16));
 
@@ -125,21 +125,28 @@ test("nothing starts within two hours of now", () => {
   );
 });
 
-test("at most 3 slots per day and 10 in total, earliest first", () => {
-  const everyDay = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
-    weekday,
-    startTime: "08:00",
-    endTime: "18:00",
-  }));
-  const slots = starts(proposeSlots(everyDay, [], SUNDAY_EARLY, 60));
-  assert.equal(slots.length, 10);
-  assert.deepEqual(slots.slice(0, 4), [
-    "2026-09-27T08:00",
-    "2026-09-27T08:30",
-    "2026-09-27T09:00",
+test("every start of a day is offered, every half hour", () => {
+  const hours = [{ weekday: 1, startTime: "08:00", endTime: "12:00" }];
+  assert.deepEqual(starts(proposeSlots(hours, [], SUNDAY_EARLY, 60)), [
     "2026-09-28T08:00",
+    "2026-09-28T08:30",
+    "2026-09-28T09:00",
+    "2026-09-28T09:30",
+    "2026-09-28T10:00",
+    "2026-09-28T10:30",
+    "2026-09-28T11:00",
   ]);
-  assert.equal(slots[9], "2026-09-30T08:00");
+});
+
+test("the notice drops today's early starts and keeps the rest", () => {
+  const hours = [{ weekday: 1, startTime: "08:00", endTime: "12:00" }];
+  const mondayEarly = at("2026-09-28T07:10");
+  assert.deepEqual(starts(proposeSlots(hours, [], mondayEarly, 60)), [
+    "2026-09-28T09:30",
+    "2026-09-28T10:00",
+    "2026-09-28T10:30",
+    "2026-09-28T11:00",
+  ]);
 });
 
 test("a day without working hours gets no slots", () => {
