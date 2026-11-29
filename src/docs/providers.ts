@@ -352,7 +352,7 @@ export const providersPaths: Paths = {
       summary: "Suggested start times for a booking",
       description: whoCanCall(
         "any signed-in user",
-        `Starts that fit the provider's weekly hours minus their booked visits, over the next ${SLOT_HORIZON_DAYS} days, earliest first. Suggestions only: nothing is reserved until the customer accepts a quote. A provider who is not accepting jobs is a 409. Unknown query parameters are a 400.`
+        `Every start on the half hour, at least 2 hours from now, over the next ${SLOT_HORIZON_DAYS} days, where the whole job fits the provider's weekly hours minus their held times (open visits and quoted requests), earliest first. No per-day or total cap. Suggestions only: nothing is reserved until the customer accepts a quote. A provider who is not accepting jobs is a 409. Unknown query parameters are a 400.`
       ),
       security: BEARER_AUTH,
       parameters: [
