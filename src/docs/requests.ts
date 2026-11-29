@@ -72,11 +72,6 @@ const request = z
     id: z.uuid(),
     customerId: z.uuid(),
     providerId: z.uuid(),
-    providerPhone: documented(z.string(), {
-      description:
-        "The assigned provider's phone, so the customer's app can call them.",
-      examples: ["+961 3 123 456"],
-    }),
     categoryId: z.number().int(),
     intakeSessionId: documented(z.uuid().nullable(), {
       description:
@@ -144,6 +139,11 @@ const namedRequest = request
     otherPartyName: documented(z.string(), {
       description: "The other party's full name.",
       examples: [TONY.name],
+    }),
+    otherPartyPhone: documented(z.string(), {
+      description:
+        "The other party's phone (the provider's for a customer, the customer's for a provider), so the app can call them. Only on the list, the detail and the visit actions.",
+      examples: ["+961 3 123 456"],
     }),
   })
   .register(docsRegistry, { id: "NamedRequest" });

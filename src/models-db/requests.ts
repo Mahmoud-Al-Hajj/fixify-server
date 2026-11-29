@@ -23,13 +23,12 @@ import type { ServiceType } from "../constants/service-type";
 import { PRICE_STATUS, type PriceStatus } from "../constants/price-status";
 
 // Beirut wall-clock, no offset. See pool.ts for the schema-wide convention.
-// providerPhone lets the customer's app call the assigned provider. The
-// customer's own phone is never selected here.
+// No phone number lives here: the base Request is passed around by writes and
+// bare responses. The other party's phone is part of RequestNames.
 export interface Request {
   id: string;
   customerId: string;
   providerId: string;
-  providerPhone: string;
   categoryId: number;
   intakeSessionId: string | null;
   serviceType: ServiceType | null;
@@ -65,7 +64,6 @@ interface RequestRow extends RowDataPacket {
   id: string;
   customer_id: string;
   provider_id: string;
-  provider_phone: string;
   category_id: number;
   intake_session_id: string | null;
   service_type: string | null;
@@ -88,12 +86,10 @@ interface RequestRow extends RowDataPacket {
   completed_at: string | null;
 }
 
-// provider_phone is looked up by primary key for each row. auto_rejected
-// takes the first parameter of every query that uses these columns
-// (REQUEST_COLUMNS_PARAMS); served by idx_events_request_time.
+// auto_rejected takes the first parameter of every query that uses these
+// columns (REQUEST_COLUMNS_PARAMS); served by idx_events_request_time.
 const REQUEST_COLUMNS = `
   id, customer_id, provider_id,
-  (SELECT phone FROM users WHERE users.id = requests.provider_id) AS provider_phone,
   EXISTS (SELECT 1 FROM job_events e
           WHERE e.request_id = requests.id AND e.event_type = ?) AS auto_rejected,
   category_id, intake_session_id,
@@ -109,7 +105,6 @@ function mapRow(row: RequestRow): Request {
     id: row.id,
     customerId: row.customer_id,
     providerId: row.provider_id,
-    providerPhone: row.provider_phone,
     categoryId: row.category_id,
     intakeSessionId: row.intake_session_id,
     serviceType: row.service_type as ServiceType | null,
@@ -134,11 +129,13 @@ function mapRow(row: RequestRow): Request {
 }
 
 // What the reads show a party about the request: the category's name and the
-// other party's full name, the same values as the notification feed. No
-// contact detail beyond providerPhone above.
+// other party's full name, the same values as the notification feed, and the
+// other party's phone so the viewer's app can call them. No other contact
+// detail.
 export interface RequestNames {
   categoryName: string;
   otherPartyName: string;
+  otherPartyPhone: string;
 }
 
 export type NamedRequest = Request & RequestNames;
@@ -146,6 +143,7 @@ export type NamedRequest = Request & RequestNames;
 interface RequestNamesRow extends RowDataPacket {
   category_name: string;
   other_name: string;
+  other_phone: string;
 }
 
 // The other party's column for each viewer: the only strings put into the
@@ -158,11 +156,16 @@ const OTHER_PARTY_COLUMN = {
 // Both are looked up by primary key for each row.
 const nameColumns = (viewer: RequestActorRole) => `
   (SELECT name FROM categories WHERE categories.id = requests.category_id) AS category_name,
-  (SELECT full_name FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_name
+  (SELECT full_name FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_name,
+  (SELECT phone FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_phone
 `;
 
 function mapNames(row: RequestNamesRow): RequestNames {
-  return { categoryName: row.category_name, otherPartyName: row.other_name };
+  return {
+    categoryName: row.category_name,
+    otherPartyName: row.other_name,
+    otherPartyPhone: row.other_phone,
+  };
 }
 
 export interface InsertRequestInput {
