@@ -580,7 +580,7 @@ the lock. Unit-tested in `slot-rules.test.ts` (14 tests).
 | Provider districts | [DONE] | 26 districts, `GET /districts`, `chk_providers_area` (migration 007). |
 | Base rates / price sort | [DONE] | `provider_categories.base_rate`; `sort=price` on search. |
 | Change requested start | [DONE] | `POST /requests/:id/requested-start`, customer, pending only; must fit working hours. |
-| Provider phone to customer | [DONE] | Returned on the provider profile and on the customer's requests (`src/models-db/requests.ts:84`). The customer's phone is not given to the provider. |
+| Phone to the other party | [DONE] | Each party gets the other's phone as `otherPartyPhone` on the request list, detail and visit actions; the provider profile carries the provider's. The base `Request` holds no phone. |
 | Avatar | [PARTIAL] | `users.avatar_url` is read and returned, but there is no upload/set endpoint. |
 | Visit "on my way" (`en_route`) | [PLANNED] | Status exists in constants and CHECK; no transition into it. |
 | "Add to calendar" | client-only by design | No server endpoint (`CLAUDE.md` booking flow). |
