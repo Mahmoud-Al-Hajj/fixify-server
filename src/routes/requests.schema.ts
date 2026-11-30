@@ -3,6 +3,7 @@ import { SERVICE_TYPE } from "../constants/service-type";
 import { REQUEST_ACTOR_ROLE } from "../constants/request-status";
 import { PHOTO_KIND } from "../constants/photo-kind";
 import { PIN_BOUNDS } from "../constants/booking";
+import { CANCEL_REASON, REASON_NOTE_MAX } from "../constants/cancel-reason";
 import { formatWallClock } from "../models-db/format-datetime";
 
 export const LOCAL_DATETIME =
@@ -207,6 +208,28 @@ export const createReviewSchema = z.object({
   comment: z.string().trim().min(1).max(1000).nullable().default(null),
 });
 export type CreateReviewBody = z.infer<typeof createReviewSchema>;
+
+// A reason's free text: trimmed, at most REASON_NOTE_MAX characters, and a
+// blank note counts as absent.
+const reasonNote = z
+  .string()
+  .trim()
+  .max(REASON_NOTE_MAX)
+  .transform((value) => (value === "" ? undefined : value))
+  .optional();
+
+// Why a party cancels. Which reasons each role may give is checked by the
+// service (CANCEL_REASONS_BY_ROLE), which knows the caller's role.
+export const cancelRequestSchema = z
+  .strictObject({
+    reason: z.enum(CANCEL_REASON),
+    note: reasonNote,
+  })
+  .refine(
+    (body) => body.reason !== CANCEL_REASON.OTHER || body.note !== undefined,
+    { message: "A note is required with reason other", path: ["note"] }
+  );
+export type CancelRequestBody = z.infer<typeof cancelRequestSchema>;
 
 export const requestIdParamsSchema = z.object({
   id: z.uuid(),

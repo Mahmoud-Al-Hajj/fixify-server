@@ -2,9 +2,15 @@ import { z } from "zod";
 import { AI_STATUS } from "../constants/ai-status";
 import {
   AUTO_REJECT_REASON,
+  CANCEL_CUTOFF_HOURS,
   DEFAULT_VISIT_MINUTES,
   PIN_BOUNDS,
 } from "../constants/booking";
+import {
+  CANCEL_REASON,
+  CANCEL_REASONS_BY_ROLE,
+  REASON_NOTE_MAX,
+} from "../constants/cancel-reason";
 import { CATEGORY_NAMES, type CategoryName } from "../constants/categories";
 import { ITEM_SOURCE } from "../constants/item-source";
 import { PHOTO_KIND } from "../constants/photo-kind";
@@ -28,6 +34,7 @@ import type { Visit } from "../models-db/visits";
 import {
   addFollowUpVisitSchema,
   addRequestPhotosSchema,
+  cancelRequestSchema,
   changeRequestedStartSchema,
   createRequestSchema,
   createReviewSchema,
@@ -516,12 +523,33 @@ export const requestsPaths: Paths = {
     ),
   },
   "/requests/{id}/cancel": {
-    post: transition(
-      "cancelRequest",
-      "Cancel a job",
-      "the customer while pending; either party once scheduled or in progress",
-      "Cancels every open visit, which frees its slot, and withdraws a revised quote that is waiting; the agreed price stays. The server also cancels a pending request on its own 24 hours after its requestedStart (event request_expired, no actor)."
-    ),
+    post: {
+      ...transition(
+        "cancelRequest",
+        "Cancel a job",
+        "the customer while pending; either party once scheduled or in progress",
+        `With a reason from the caller's role: the customer gives ${CANCEL_REASONS_BY_ROLE.customer.join(", ")}; the provider gives ${CANCEL_REASONS_BY_ROLE.provider.join(", ")} (another reason is a 400). A scheduled job cannot be cancelled from ${CANCEL_CUTOFF_HOURS} hours before its earliest open visit starts until that visit's scheduled end: 409 CANCEL_WINDOW_CLOSED with details.closesAt and reopensAt, unless the reason is other with a note, which cancels as a late cancel (the timeline event's details.late is true). Before the window, after a missed visit's end, and on a pending or in-progress job, the cancel is free. Cancels every open visit, which frees its slot, and withdraws a revised quote that is waiting; the agreed price stays. The server also cancels a pending request on its own 24 hours after its requestedStart (event request_expired, no actor).`
+      ),
+      requestBody: jsonBody(cancelRequestSchema, {
+        examples: {
+          customer: {
+            summary: "A customer's reason",
+            value: { reason: CANCEL_REASON.CHANGED_PLANS },
+          },
+          late: {
+            summary: "Other, with a note (also inside the window)",
+            value: {
+              reason: CANCEL_REASON.OTHER,
+              note: "A family emergency; I have to travel today.",
+            },
+          },
+        },
+        fields: {
+          reason: "One of the caller's role's reasons.",
+          note: `Up to ${REASON_NOTE_MAX} characters, trimmed; a blank note counts as absent. Required with other.`,
+        },
+      }),
+    },
   },
   "/requests/{id}/start": {
     post: transition(

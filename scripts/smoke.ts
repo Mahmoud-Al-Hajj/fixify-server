@@ -29,6 +29,8 @@ import {
 } from "../src/constants/request-status";
 import { VISIT_STATUS } from "../src/constants/visit-status";
 import { ERROR_CODE } from "../src/constants/errors";
+import { CANCEL_REASON } from "../src/constants/cancel-reason";
+import { beirutNow, formatWallClock } from "../src/models-db/format-datetime";
 import { JOB_EVENT_TYPE } from "../src/constants/job-event-type";
 
 const PORT = 3101;
@@ -1129,6 +1131,7 @@ async function overlapChecks(): Promise<void> {
   ];
   const held: Array<[string, unknown]> = [["error.code", ERROR_CODE.SLOT_HELD]];
   const conflict: Array<[string, unknown]> = [["error.code", "CONFLICT"]];
+  const changedPlans = { reason: CANCEL_REASON.CHANGED_PLANS };
 
   // 1. The same time twice, then with another provider.
   let day = nextDay();
@@ -1190,7 +1193,7 @@ async function overlapChecks(): Promise<void> {
   day = nextDay();
   const pending = await booked(alice, day, "10:00");
   await step("cancel the pending request", 200, () =>
-    post(alice, `/requests/${pending}/cancel`)
+    post(alice, `/requests/${pending}/cancel`, changedPlans)
   );
   await booked(alice, day, "10:00");
   day = nextDay();
@@ -1209,7 +1212,7 @@ async function overlapChecks(): Promise<void> {
     own(scheduled)
   );
   await step("cancel the scheduled request", 200, () =>
-    post(alice, `/requests/${scheduled}/cancel`)
+    post(alice, `/requests/${scheduled}/cancel`, changedPlans)
   );
   await booked(bob, day, "10:30");
 
@@ -1397,7 +1400,9 @@ async function overlapChecks(): Promise<void> {
     ]
   );
   // 17. Cancelling the quoted request frees the time.
-  await step("C cancels", 200, () => post(carol, `/requests/${c}/cancel`));
+  await step("C cancels", 200, () =>
+    post(carol, `/requests/${c}/cancel`, changedPlans)
+  );
   await booked(bob, day, "10:30");
 
   // 18. A visit cannot be rescheduled onto a quoted time.
@@ -1583,6 +1588,87 @@ async function overlapChecks(): Promise<void> {
     [["request.visits.0.scheduledStart", `${day}T12:00:00.000`]]
   );
 
+  // 23. The cancel window: from 3 hours before a scheduled visit until its
+  // end, only reason other with a note cancels, as a late cancel. The
+  // provider moves the visit to an hour from now (a provider's time need not
+  // fit working hours).
+  day = nextDay();
+  const soonJob = await booked(alice, day, "10:00");
+  await accepted(soonJob, alice);
+  const soonVisit = text(
+    list(
+      await step("visit of the window job", 200, () =>
+        api("GET", `/requests/${soonJob}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const soonStart = new Date(beirutNow().getTime() + 3_600_000);
+  const soon = formatWallClock(soonStart);
+  const soonResched = `/requests/${soonJob}/visits/${soonVisit}/reschedule`;
+  await step("provider proposes a start in an hour", 200, () =>
+    post(provider.token, soonResched, { start: soon })
+  );
+  await step(
+    "customer accepts it",
+    200,
+    () => post(alice, `${soonResched}/accept`),
+    [["request.visits.0.scheduledStart", soon]]
+  );
+  const soonCancel = `/requests/${soonJob}/cancel`;
+  await step(
+    "refused: cancel without a reason",
+    400,
+    () => post(alice, soonCancel),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "refused: the provider gives a customer's reason",
+    400,
+    () => post(provider.token, soonCancel, changedPlans),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "refused: cancel inside the window",
+    409,
+    () => post(alice, soonCancel, changedPlans),
+    [
+      ["error.code", ERROR_CODE.CANCEL_WINDOW_CLOSED],
+      [
+        "error.details.closesAt",
+        formatWallClock(new Date(soonStart.getTime() - 3 * 3_600_000)),
+      ],
+      [
+        "error.details.reopensAt",
+        formatWallClock(new Date(soonStart.getTime() + 3_600_000)),
+      ],
+    ]
+  );
+  const lateNote = "A family emergency; I have to travel today.";
+  await step(
+    "a late cancel with other and a note",
+    200,
+    () =>
+      post(alice, soonCancel, { reason: CANCEL_REASON.OTHER, note: lateNote }),
+    [["request.status", REQUEST_STATUS.CANCELLED]]
+  );
+  const lateEvent = await lastEvent("its timeline", soonJob, alice);
+  for (const [key, value] of [
+    ["type", JOB_EVENT_TYPE.REQUEST_CANCELLED],
+    ["actor", REQUEST_ACTOR_ROLE.CUSTOMER],
+    ["details.from", REQUEST_STATUS.SCHEDULED],
+    ["details.reason", CANCEL_REASON.OTHER],
+    ["details.note", lateNote],
+    ["details.late", true],
+  ] as const) {
+    if (at(lateEvent, key) !== value) {
+      throw new SmokeFailure(
+        `late cancel event ${key}: ${JSON.stringify(lateEvent)}`
+      );
+    }
+  }
+
   // 10. Two quotes on overlapping times at once: one wins.
   day = nextDay();
   const r1 = await booked(alice, day, "10:00");
@@ -1724,7 +1810,9 @@ async function slotMarkChecks(): Promise<void> {
   await allNull("marks: P's own slots", p.token);
   // C3: cancelled, the mark goes.
   await step("marks: customer 1 cancels", 200, () =>
-    api("POST", `/requests/${pending}/cancel`, c1.token)
+    api("POST", `/requests/${pending}/cancel`, c1.token, {
+      reason: CANCEL_REASON.CHANGED_PLANS,
+    })
   );
   await allNull("marks: P's slots as customer 1 after the cancel", c1.token);
   // C4: a booked visit marks it too.

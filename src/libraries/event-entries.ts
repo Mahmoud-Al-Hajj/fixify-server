@@ -15,7 +15,7 @@ export const PUBLIC_DETAILS: Record<JobEventType, readonly string[]> = {
   [JOB_EVENT_TYPE.REQUEST_CREATED]: [],
   [JOB_EVENT_TYPE.REQUEST_REJECTED]: [],
   [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED]: ["reason"],
-  [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from"],
+  [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from", "reason", "note", "late"],
   [JOB_EVENT_TYPE.REQUEST_EXPIRED]: [],
   [JOB_EVENT_TYPE.REQUEST_STARTED]: ["visitId"],
   [JOB_EVENT_TYPE.REQUEST_COMPLETED]: ["visitId"],

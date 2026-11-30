@@ -20,6 +20,7 @@ import { toMessageView } from "./intake";
 import type {
   AddFollowUpVisitBody,
   AddRequestPhotosBody,
+  CancelRequestBody,
   ChangeRequestedStartBody,
   CreateRequestBody,
   CreateReviewBody,
@@ -126,9 +127,12 @@ export async function cancelRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
+  const { reason, note } = req.body as CancelRequestBody;
   const request = await requestsService.cancelRequest(
     res.locals.params.id,
-    user.id
+    user.id,
+    reason,
+    note ?? null
   );
   res.status(200).json({ request });
 }

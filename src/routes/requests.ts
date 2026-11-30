@@ -3,6 +3,7 @@ import { authenticate } from "../middlewares/authenticate";
 import { validateBody, validate } from "../middlewares/validate";
 import { uploadPhotos } from "../middlewares/upload";
 import {
+  cancelRequestSchema,
   createRequestSchema,
   createReviewSchema,
   saveRequestItemsSchema,
@@ -80,6 +81,7 @@ requestsRouter.post(
 requestsRouter.post(
   "/:id/cancel",
   validate("params", requestIdParamsSchema),
+  validateBody(cancelRequestSchema),
   cancelRequestHandler
 );
 requestsRouter.post(

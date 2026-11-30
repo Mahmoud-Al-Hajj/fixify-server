@@ -121,6 +121,11 @@ const SPECIFIC_CODES: Record<
     meaning:
       "Accepting a quote: the request's requested start has passed. Change the requested start, then accept again. A slot taken at accept stays CONFLICT.",
   },
+  [ERROR_CODE.CANCEL_WINDOW_CLOSED]: {
+    status: statusOf(ConflictError),
+    meaning:
+      "Cancelling a scheduled job, or proposing a new time for its visit, from 3 hours before the visit starts until its scheduled end. A cancel with reason other and a note still goes ahead (a late cancel). error.details.closesAt and reopensAt bound the window.",
+  },
   [ERROR_CODE.ANALYSIS_CAP_REACHED]: {
     status: statusOf(TooManyRequestsError),
     meaning: "The session has used all its analysis attempts.",
@@ -166,44 +171,85 @@ function codesByStatus(): Map<number, ErrorCodeDoc[]> {
 
 const errorResponseName = (status: number) => `Error${status}`;
 
-// error.details (error-handler.ts): only CUSTOMER_TIME_CONFLICT sets it.
-const customerConflictDetails = documented(
-  z.object({ requestId: z.uuid() }).optional(),
-  {
+// Every DATETIME column is DATETIME(3) (schema.sql) and formatMysqlDateTime
+// (models-db/format-datetime.ts) only swaps the space for a T, so every time
+// the API returns has exactly this shape.
+export const wallClock = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/)
+  .register(docsRegistry, {
+    id: "WallClock",
     description:
-      "Only with CUSTOMER_TIME_CONFLICT: your own request at the overlapping time.",
-  }
-);
+      "Beirut wall-clock time with no offset. Treat it as Asia/Beirut explicitly; never parse it with new Date(string).",
+    examples: ["2026-09-29T08:00:00.000"],
+  });
+
+// error.details (error-handler.ts), for the codes that set it.
+const DETAILS: Partial<
+  Record<
+    (typeof ERROR_CODE)[keyof typeof ERROR_CODE],
+    { shape: z.ZodRawShape; description: string }
+  >
+> = {
+  [ERROR_CODE.CUSTOMER_TIME_CONFLICT]: {
+    shape: { requestId: z.uuid() },
+    description:
+      "CUSTOMER_TIME_CONFLICT: requestId, your own request at the overlapping time.",
+  },
+  [ERROR_CODE.CANCEL_WINDOW_CLOSED]: {
+    shape: { closesAt: wallClock, reopensAt: wallClock },
+    description:
+      "CANCEL_WINDOW_CLOSED: closesAt (3 hours before the visit starts) and reopensAt (the visit's scheduled end).",
+  },
+};
+
+// The details of a status's codes that set them, each field present only
+// with its code; undefined when none of them does.
+function detailsOf(codes: readonly string[]): z.ZodType | undefined {
+  const sets = codes.flatMap((code) => {
+    const set = Object.hasOwn(DETAILS, code)
+      ? DETAILS[code as keyof typeof DETAILS]
+      : undefined;
+    return set ? [set] : [];
+  });
+  if (sets.length === 0) return undefined;
+  const shape = sets.reduce<z.ZodRawShape>(
+    (all, set) => ({ ...all, ...set.shape }),
+    {}
+  );
+  return documented(z.object(shape).partial().optional(), {
+    description: sets.map((set) => set.description).join(" "),
+  });
+}
 
 // One response per error status, its code limited to the codes that status
 // carries anywhere in the API, each listed with what it means. Every error
 // body is { error: { code, message } } (error-handler.ts), plus details on
-// CUSTOMER_TIME_CONFLICT.
+// the codes in DETAILS.
 const ERROR_RESPONSES: Record<string, Response> = Object.fromEntries(
   [...codesByStatus()]
     .sort(([a], [b]) => a - b)
-    .map(([status, docs]) => [
-      errorResponseName(status),
-      jsonResponse(
-        [
-          STATUS_CODES[status] ?? `HTTP ${status}`,
-          ...docs.map(({ code, meaning }) => `- \`${code}\`: ${meaning}`),
-        ].join("\n"),
-        z.object({
-          error: z.object({
-            code: z.enum(docs.map(({ code }) => code)),
-            message: documented(z.string(), {
-              description: "For people; the client acts on code.",
+    .map(([status, docs]) => {
+      const details = detailsOf(docs.map(({ code }) => code));
+      return [
+        errorResponseName(status),
+        jsonResponse(
+          [
+            STATUS_CODES[status] ?? `HTTP ${status}`,
+            ...docs.map(({ code, meaning }) => `- \`${code}\`: ${meaning}`),
+          ].join("\n"),
+          z.object({
+            error: z.object({
+              code: z.enum(docs.map(({ code }) => code)),
+              message: documented(z.string(), {
+                description: "For people; the client acts on code.",
+              }),
+              ...(details ? { details } : {}),
             }),
-            ...(docs.some(
-              ({ code }) => code === ERROR_CODE.CUSTOMER_TIME_CONFLICT
-            )
-              ? { details: customerConflictDetails }
-              : {}),
-          }),
-        })
-      ),
-    ])
+          })
+        ),
+      ];
+    })
 );
 
 // An operation's error responses: the given statuses, plus 500, which any
@@ -224,19 +270,6 @@ export const BEARER_AUTH = [{ bearerAuth: [] }];
 export function whoCanCall(caller: string, details = ""): string {
   return [`**Who can call:** ${caller}.`, details].filter(Boolean).join("\n\n");
 }
-
-// Every DATETIME column is DATETIME(3) (schema.sql) and formatMysqlDateTime
-// (models-db/format-datetime.ts) only swaps the space for a T, so every time
-// the API returns has exactly this shape.
-export const wallClock = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/)
-  .register(docsRegistry, {
-    id: "WallClock",
-    description:
-      "Beirut wall-clock time with no offset. Treat it as Asia/Beirut explicitly; never parse it with new Date(string).",
-    examples: ["2026-09-29T08:00:00.000"],
-  });
 
 // DECIMAL(10,2) columns come back from mysql2 as strings with two decimals
 // and stay strings (models-db/requests.ts).

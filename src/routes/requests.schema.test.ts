@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cancelRequestSchema,
   createRequestSchema,
   proposeRescheduleSchema,
 } from "./requests.schema";
@@ -243,3 +244,59 @@ test("addressDetails: 301 characters fails", () => {
     ["addressDetails"]
   );
 });
+
+// cancelRequestSchema: a reason is required, other needs a note, and the
+// note is trimmed and capped.
+const CANCEL_PARSES: Array<[string, unknown, unknown]> = [
+  ["a reason alone", { reason: "changed_plans" }, { reason: "changed_plans" }],
+  [
+    "other with a note, trimmed",
+    { reason: "other", note: "  Travelling  " },
+    { reason: "other", note: "Travelling" },
+  ],
+  [
+    "a blank note on a reason that needs none",
+    { reason: "changed_plans", note: "   " },
+    { reason: "changed_plans" },
+  ],
+  [
+    "a note of 300 characters",
+    { reason: "other", note: "x".repeat(300) },
+    { reason: "other", note: "x".repeat(300) },
+  ],
+];
+
+for (const [name, body, expected] of CANCEL_PARSES) {
+  test(`cancel body: ${name} parses`, () => {
+    const result = cancelRequestSchema.safeParse(body);
+    assert.ok(result.success);
+    assert.deepEqual(
+      Object.fromEntries(
+        Object.entries(result.data).filter(([, v]) => v !== undefined)
+      ),
+      expected
+    );
+  });
+}
+
+const CANCEL_FAILS: Array<[string, unknown, string]> = [
+  ["no body", undefined, ""],
+  ["a missing reason", { note: "x" }, "reason"],
+  ["an unknown reason", { reason: "bored" }, "reason"],
+  ["other without a note", { reason: "other" }, "note"],
+  ["other with a blank note", { reason: "other", note: "  " }, "note"],
+  [
+    "a note of 301 characters",
+    { reason: "other", note: "x".repeat(301) },
+    "note",
+  ],
+  ["an unknown key", { reason: "changed_plans", late: true }, ""],
+];
+
+for (const [name, body, path] of CANCEL_FAILS) {
+  test(`cancel body: ${name} fails`, () => {
+    const result = cancelRequestSchema.safeParse(body);
+    assert.equal(result.success, false);
+    assert.equal(result.error?.issues[0]?.path.join("."), path);
+  });
+}
