@@ -10,6 +10,7 @@ import {
   listRequestsQuerySchema,
   returnMatchQuerySchema,
   proposeQuoteSchema,
+  rejectRequestSchema,
   requestIdParamsSchema,
   visitIdParamsSchema,
   proposeRescheduleSchema,
@@ -84,6 +85,7 @@ requestsRouter.get(
 requestsRouter.post(
   "/:id/reject",
   validate("params", requestIdParamsSchema),
+  validateBody(rejectRequestSchema),
   rejectRequestHandler
 );
 requestsRouter.post(

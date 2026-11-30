@@ -13,7 +13,7 @@ import {
 // customer's request.
 export const PUBLIC_DETAILS: Record<JobEventType, readonly string[]> = {
   [JOB_EVENT_TYPE.REQUEST_CREATED]: ["returnOfRequestId"],
-  [JOB_EVENT_TYPE.REQUEST_REJECTED]: [],
+  [JOB_EVENT_TYPE.REQUEST_REJECTED]: ["reason", "note"],
   [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED]: ["reason"],
   [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from", "reason", "note", "late"],
   [JOB_EVENT_TYPE.REQUEST_EXPIRED]: [],

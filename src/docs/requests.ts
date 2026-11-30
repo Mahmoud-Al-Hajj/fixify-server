@@ -13,6 +13,7 @@ import {
   REASON_NOTE_MAX,
 } from "../constants/cancel-reason";
 import { CATEGORY_NAMES, type CategoryName } from "../constants/categories";
+import { REJECT_REASON } from "../constants/reject-reason";
 import { ITEM_SOURCE } from "../constants/item-source";
 import { PHOTO_KIND } from "../constants/photo-kind";
 import { PRICE_STATUS } from "../constants/price-status";
@@ -44,6 +45,7 @@ import {
   fromSessionSchema,
   listRequestsQuerySchema,
   proposeQuoteSchema,
+  rejectRequestSchema,
   returnMatchQuerySchema,
   proposeRescheduleSchema,
   requestIdParamsSchema,
@@ -594,12 +596,36 @@ export const requestsPaths: Paths = {
     },
   },
   "/requests/{id}/reject": {
-    post: transition(
-      "rejectRequest",
-      "Turn a job down",
-      "the assigned provider",
-      "Only while pending."
-    ),
+    post: {
+      ...transition(
+        "rejectRequest",
+        "Turn a job down",
+        "the assigned provider",
+        `Only while pending. A normal request takes no body (a reason is a 400). A return visit needs a reason: ${Object.values(REJECT_REASON).join(", ")}; other needs a note (400 otherwise). The reason and note show on the timeline event's details.`
+      ),
+      requestBody: {
+        ...jsonBody(rejectRequestSchema, {
+          examples: {
+            returnVisit: {
+              summary: "Turning down a return visit",
+              value: { reason: REJECT_REASON.CANNOT_COME },
+            },
+            other: {
+              summary: "Other, with a note",
+              value: {
+                reason: REJECT_REASON.OTHER,
+                note: "This leak is in a different pipe from the one I fixed.",
+              },
+            },
+          },
+          fields: {
+            reason: "Required on a return visit, refused on a normal request.",
+            note: `Up to ${REASON_NOTE_MAX} characters, trimmed; a blank note counts as absent. Required with other.`,
+          },
+        }),
+        required: false,
+      },
+    },
   },
   "/requests/{id}/cancel": {
     post: {
@@ -651,7 +677,7 @@ export const requestsPaths: Paths = {
       "markRequestPaid",
       "Record the cash payment",
       "the assigned provider",
-      "Only once completed, and only once."
+      "Only once completed, and only once. A free job (price 0.00) has nothing to pay: 409."
     ),
   },
   "/requests/{id}/quote": {
@@ -661,7 +687,7 @@ export const requestsPaths: Paths = {
       summary: "Propose a price",
       description: whoCanCall(
         "the assigned provider",
-        `On a pending job: the quote, with no reason. It holds the request's time: 409 SLOT_HELD if an open visit or another quote overlaps it, 409 REQUESTED_START_PASSED if the requested start has passed. The provider's other pending requests at an overlapping time with no quote out are rejected (event request_auto_rejected, details.reason SLOT_TAKEN). On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. "Price must be greater than 0".`
+        `On a pending job: the quote, with no reason. It holds the request's time: 409 SLOT_HELD if an open visit or another quote overlaps it, 409 REQUESTED_START_PASSED if the requested start has passed. The provider's other pending requests at an overlapping time with no quote out are rejected (event request_auto_rejected, details.reason SLOT_TAKEN). On a job in progress: a revised quote, with a reason; the agreed price stays until the customer accepts. On a normal request the price must be greater than 0 (400). On a return visit (returnOfRequestId set), first or revised, it must be 0 (free) or less than the original job's final price (returnOf.price): 400 RETURN_VISIT_PRICE with details.cap otherwise.`
       ),
       parameters: REQUEST_ID,
       requestBody: jsonBody(proposeQuoteSchema, {

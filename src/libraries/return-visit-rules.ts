@@ -3,6 +3,7 @@ import {
   REQUEST_STATUS,
   type RequestStatus,
 } from "../constants/request-status";
+import { ValidationError } from "../constants/errors";
 import { wallClockToDate } from "../models-db/format-datetime";
 import type { ReturnVisitJob } from "../models-db/requests";
 
@@ -66,4 +67,19 @@ export function pickReturnMatch(
         price: original.price,
         completedAt: original.completedAt,
       };
+}
+
+// Turning down a return visit needs a reason; a normal request takes none.
+export function assertRejectReasonFits(
+  isReturnVisit: boolean,
+  hasReason: boolean
+): void {
+  if (isReturnVisit && !hasReason) {
+    throw new ValidationError(
+      "A reason is required to turn down a return visit"
+    );
+  }
+  if (!isReturnVisit && hasReason) {
+    throw new ValidationError("A reason is only given for a return visit");
+  }
 }

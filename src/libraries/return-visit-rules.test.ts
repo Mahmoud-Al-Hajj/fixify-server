@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { REQUEST_STATUS } from "../constants/request-status";
+import { ValidationError } from "../constants/errors";
 import type { ReturnVisitJob } from "../models-db/requests";
-import { pickReturnMatch } from "./return-visit-rules";
+import { assertRejectReasonFits, pickReturnMatch } from "./return-visit-rules";
 
 // Wall-clock values are Dates whose UTC fields hold the Beirut digits.
 const NOW = new Date("2026-10-15T12:00:00.000Z");
@@ -130,4 +131,11 @@ test("return match: carries the original's price and completion", () => {
     pickReturnMatch([job("a", "2026-10-15T11:00:00.000")], PLUMBING, NOW),
     { requestId: "a", price: "80.00", completedAt: "2026-10-15T11:00:00.000" }
   );
+});
+
+test("reject: a return visit needs a reason; a normal request takes none", () => {
+  assert.doesNotThrow(() => assertRejectReasonFits(true, true));
+  assert.doesNotThrow(() => assertRejectReasonFits(false, false));
+  assert.throws(() => assertRejectReasonFits(true, false), ValidationError);
+  assert.throws(() => assertRejectReasonFits(false, true), ValidationError);
 });

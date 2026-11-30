@@ -27,6 +27,7 @@ import type {
   ListRequestsQuery,
   ProposeQuoteBody,
   ProposeRescheduleBody,
+  RejectRequestBody,
   RequestIdParams,
   ReturnMatchQuery,
   RequestPhotoParams,
@@ -131,9 +132,11 @@ export async function rejectRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
+  const body = req.body as RejectRequestBody;
   const request = await requestsService.rejectRequest(
     res.locals.params.id,
-    user.id
+    user.id,
+    body === undefined ? null : { reason: body.reason, note: body.note ?? null }
   );
   res.status(200).json({ request });
 }

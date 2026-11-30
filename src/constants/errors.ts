@@ -39,8 +39,12 @@ export class ConflictError extends DomainError {
   }
 }
 export class ValidationError extends DomainError {
-  constructor(message: string, code = "VALIDATION_FAILED") {
-    super(message, code);
+  constructor(
+    message: string,
+    code = "VALIDATION_FAILED",
+    details: ErrorDetails | null = null
+  ) {
+    super(message, code, details);
   }
 }
 export class InvalidTransitionError extends DomainError {
@@ -70,6 +74,7 @@ export const ERROR_CODE = {
   CUSTOMER_TIME_CONFLICT: "CUSTOMER_TIME_CONFLICT",
   REQUESTED_START_PASSED: "REQUESTED_START_PASSED",
   CANCEL_WINDOW_CLOSED: "CANCEL_WINDOW_CLOSED",
+  RETURN_VISIT_PRICE: "RETURN_VISIT_PRICE",
   ANALYSIS_CAP_REACHED: "ANALYSIS_CAP_REACHED",
   ANALYSIS_RATE_LIMITED: "ANALYSIS_RATE_LIMITED",
   AI_NOT_CONFIGURED: "AI_NOT_CONFIGURED",

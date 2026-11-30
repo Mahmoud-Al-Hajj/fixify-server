@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   cancelRequestSchema,
   createRequestSchema,
+  proposeQuoteSchema,
   proposeRescheduleSchema,
+  rejectRequestSchema,
 } from "./requests.schema";
 
 // localDateTime, through a schema that uses it: Beirut wall-clock digits with
@@ -325,3 +327,29 @@ for (const [shape, body] of SHAPES) {
     assert.equal(result.error.issues[0]?.path.join("."), "isReturnVisit");
   });
 }
+
+// rejectRequestSchema: no body, or a reason (other with a note).
+const REJECT_BODIES: Array<[string, unknown, boolean]> = [
+  ["no body", undefined, true],
+  ["a reason", { reason: "cannot_come" }, true],
+  ["other with a note", { reason: "other", note: "Different pipe" }, true],
+  ["other without a note", { reason: "other" }, false],
+  ["a cancel reason", { reason: "changed_plans" }, false],
+  ["an empty object", {}, false],
+  [
+    "a note of 301 characters",
+    { reason: "other", note: "x".repeat(301) },
+    false,
+  ],
+];
+
+for (const [name, body, ok] of REJECT_BODIES) {
+  test(`reject body: ${name} ${ok ? "parses" : "fails"}`, () => {
+    assert.equal(rejectRequestSchema.safeParse(body).success, ok);
+  });
+}
+
+test("quote body: 0 parses; the service decides if it is allowed", () => {
+  assert.ok(proposeQuoteSchema.safeParse({ price: "0" }).success);
+  assert.ok(!proposeQuoteSchema.safeParse({ price: "-1" }).success);
+});

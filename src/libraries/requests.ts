@@ -53,6 +53,9 @@ import {
 import { assertRequestTransition } from "./request-state-machine";
 import { assertCancelAllowed, assertCancelReasonForRole } from "./cancel-rules";
 import type { CancelReason } from "../constants/cancel-reason";
+import type { RejectReason } from "../constants/reject-reason";
+import { isFree } from "./quote-rules";
+import { assertRejectReasonFits } from "./return-visit-rules";
 import { fitsWorkingHours } from "./slot-rules";
 import { assertStartNotTooEarly } from "./visit-rules";
 import { assertRequestTimeFree, lockBookingParties } from "./slot-reservation";
@@ -177,9 +180,13 @@ function cancelSideEffects(
   };
 }
 
+// The provider turns a pending request down. A return visit needs a reason
+// (note required with other, by the route schema); a normal request takes
+// none.
 export async function rejectRequest(
   requestId: string,
-  actorUserId: string
+  actorUserId: string,
+  reason: { reason: RejectReason; note: string | null } | null
 ): Promise<Request> {
   return transitionRequest({
     requestId,
@@ -188,6 +195,21 @@ export async function rejectRequest(
     eventType: JOB_EVENT_TYPE.REQUEST_REJECTED,
     markResponded: true,
     markCompleted: false,
+    prepare: async (request) => {
+      assertRejectReasonFits(
+        request.returnOfRequestId !== null,
+        reason !== null
+      );
+      return {
+        eventPayload:
+          reason === null
+            ? null
+            : {
+                reason: reason.reason,
+                ...(reason.note === null ? {} : { note: reason.note }),
+              },
+      };
+    },
   });
 }
 
@@ -475,6 +497,9 @@ export async function markRequestPaid(
   const price = request.price;
   if (price === null) {
     throw new Error("A completed request has no price");
+  }
+  if (isFree(price)) {
+    throw new ConflictError("A free job has nothing to pay");
   }
 
   await withTransaction(async (conn) => {

@@ -126,6 +126,11 @@ const SPECIFIC_CODES: Record<
     meaning:
       "Cancelling a scheduled job, or proposing a new time for its visit, from 3 hours before the visit starts until its scheduled end. A cancel with reason other and a note still goes ahead (a late cancel). error.details.closesAt and reopensAt bound the window.",
   },
+  [ERROR_CODE.RETURN_VISIT_PRICE]: {
+    status: statusOf(ValidationError),
+    meaning:
+      "Quoting a return visit (first or revised quote): the price must be 0 or less than the original job's final price. error.details.cap is that price.",
+  },
   [ERROR_CODE.ANALYSIS_CAP_REACHED]: {
     status: statusOf(TooManyRequestsError),
     meaning: "The session has used all its analysis attempts.",
@@ -184,6 +189,18 @@ export const wallClock = z
     examples: ["2026-09-29T08:00:00.000"],
   });
 
+// DECIMAL(10,2) columns come back from mysql2 as strings with two decimals
+// and stay strings (models-db/requests.ts).
+export const decimal = z
+  .string()
+  .regex(/^\d{1,8}\.\d{2}$/)
+  .register(docsRegistry, {
+    id: "Decimal",
+    description:
+      "A price as a decimal string with two decimals; never parse it into a float.",
+    examples: ["45.00"],
+  });
+
 // error.details (error-handler.ts), for the codes that set it.
 const DETAILS: Partial<
   Record<
@@ -195,6 +212,11 @@ const DETAILS: Partial<
     shape: { requestId: z.uuid() },
     description:
       "CUSTOMER_TIME_CONFLICT: requestId, your own request at the overlapping time.",
+  },
+  [ERROR_CODE.RETURN_VISIT_PRICE]: {
+    shape: { cap: decimal },
+    description:
+      "RETURN_VISIT_PRICE: cap, the original job's final price; quote 0 or less than it.",
   },
   [ERROR_CODE.CANCEL_WINDOW_CLOSED]: {
     shape: { closesAt: wallClock, reopensAt: wallClock },
@@ -270,18 +292,6 @@ export const BEARER_AUTH = [{ bearerAuth: [] }];
 export function whoCanCall(caller: string, details = ""): string {
   return [`**Who can call:** ${caller}.`, details].filter(Boolean).join("\n\n");
 }
-
-// DECIMAL(10,2) columns come back from mysql2 as strings with two decimals
-// and stay strings (models-db/requests.ts).
-export const decimal = z
-  .string()
-  .regex(/^\d{1,8}\.\d{2}$/)
-  .register(docsRegistry, {
-    id: "Decimal",
-    description:
-      "A price as a decimal string with two decimals; never parse it into a float.",
-    examples: ["45.00"],
-  });
 
 // libraries/event-entries.ts EventEntry, the public view of a job event. The
 // service types `type` as a string; every event is written with a

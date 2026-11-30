@@ -30,6 +30,7 @@ import {
 import { VISIT_STATUS } from "../src/constants/visit-status";
 import { ERROR_CODE } from "../src/constants/errors";
 import { CANCEL_REASON } from "../src/constants/cancel-reason";
+import { REJECT_REASON } from "../src/constants/reject-reason";
 import { beirutNow, formatWallClock } from "../src/models-db/format-datetime";
 import { JOB_EVENT_TYPE } from "../src/constants/job-event-type";
 
@@ -1793,11 +1794,116 @@ async function overlapChecks(): Promise<void> {
     () => bookReturn("13:00", true),
     [["request.returnOfRequestId", null]]
   );
+  const normal = text(
+    await step(
+      "isReturnVisit false books a normal request",
+      201,
+      () => bookReturn("16:00", false),
+      [["request.returnOfRequestId", null]]
+    ),
+    "request.id"
+  );
+
+  // 25. A return visit is quoted 0 or below the original's price; a free job
+  // is never marked paid; turning one down needs a reason.
+  const quoteAt = (id: string, price: string) =>
+    post(provider.token, `/requests/${id}/quote`, { price });
   await step(
-    "isReturnVisit false books a normal request",
-    201,
-    () => bookReturn("16:00", false),
-    [["request.returnOfRequestId", null]]
+    "refused: a return visit quoted above the original",
+    400,
+    () => quoteAt(returnVisit, "30.00"),
+    [
+      ["error.code", ERROR_CODE.RETURN_VISIT_PRICE],
+      ["error.details.cap", "25.00"],
+    ]
+  );
+  await step(
+    "the return visit quoted free",
+    200,
+    () => quoteAt(returnVisit, "0"),
+    [["request.price", "0.00"]]
+  );
+  await step("customer accepts the free quote", 200, () =>
+    post(alice, `/requests/${returnVisit}/quote/accept`)
+  );
+  const returnVisitId = text(
+    list(
+      await step("visit of the return visit", 200, () =>
+        api("GET", `/requests/${returnVisit}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const returnResched = `/requests/${returnVisit}/visits/${returnVisitId}/reschedule`;
+  await step("provider moves it to an hour from now", 200, () =>
+    post(provider.token, returnResched, {
+      start: formatWallClock(new Date(beirutNow().getTime() + 3_600_000)),
+    })
+  );
+  await step("customer accepts", 200, () =>
+    post(alice, `${returnResched}/accept`)
+  );
+  await step("provider starts the return visit", 200, () =>
+    post(provider.token, `/requests/${returnVisit}/start`)
+  );
+  await step("provider completes the return visit", 200, () =>
+    post(provider.token, `/requests/${returnVisit}/complete`)
+  );
+  await step(
+    "refused: marking a free job paid",
+    409,
+    () => post(provider.token, `/requests/${returnVisit}/mark-paid`),
+    [["error.code", "CONFLICT"]]
+  );
+  // A return to the free return visit: capped at 0.00, so only free.
+  const chained = text(
+    await step(
+      "book a return to the return visit",
+      201,
+      () => bookReturn("18:00", true),
+      [["request.returnOfRequestId", returnVisit]]
+    ),
+    "request.id"
+  );
+  await step(
+    "refused: a chained return visit quoted 0.01",
+    400,
+    () => quoteAt(chained, "0.01"),
+    [["error.details.cap", "0.00"]]
+  );
+  await step(
+    "refused: turning down a return visit with no reason",
+    400,
+    () => post(provider.token, `/requests/${chained}/reject`),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "turning it down with cannot_come",
+    200,
+    () =>
+      post(provider.token, `/requests/${chained}/reject`, {
+        reason: REJECT_REASON.CANNOT_COME,
+      }),
+    [["request.status", REQUEST_STATUS.REJECTED]]
+  );
+  const rejected = await lastEvent("its timeline", chained, alice);
+  if (
+    at(rejected, "type") !== JOB_EVENT_TYPE.REQUEST_REJECTED ||
+    at(rejected, "details.reason") !== REJECT_REASON.CANNOT_COME
+  ) {
+    throw new SmokeFailure(
+      `request_rejected is wrong: ${JSON.stringify(rejected)}`
+    );
+  }
+  await step(
+    "refused: a reason on a normal request",
+    400,
+    () =>
+      post(provider.token, `/requests/${normal}/reject`, {
+        reason: REJECT_REASON.CANNOT_COME,
+      }),
+    [["error.code", "VALIDATION_FAILED"]]
   );
 
   // 10. Two quotes on overlapping times at once: one wins.
