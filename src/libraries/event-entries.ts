@@ -7,12 +7,12 @@ import {
 // The public view of a job event, shared by the timeline and the notification
 // feed. Payloads are an audit record; only the fields listed here ever leave
 // the server. Exhaustive over JobEventType, so a new event type does not
-// compile until it is listed. request_created lists nothing: its intake
-// fields (intakeSessionId, aiStatusAtBooking, usedDiagnosis, partsSeeded) are
-// internal. request_auto_rejected keeps byRequestId internal: it is another
+// compile until it is listed. request_created lists only returnOfRequestId:
+// its intake fields (intakeSessionId, aiStatusAtBooking, usedDiagnosis,
+// partsSeeded) are internal. request_auto_rejected keeps byRequestId internal: it is another
 // customer's request.
 export const PUBLIC_DETAILS: Record<JobEventType, readonly string[]> = {
-  [JOB_EVENT_TYPE.REQUEST_CREATED]: [],
+  [JOB_EVENT_TYPE.REQUEST_CREATED]: ["returnOfRequestId"],
   [JOB_EVENT_TYPE.REQUEST_REJECTED]: [],
   [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED]: ["reason"],
   [JOB_EVENT_TYPE.REQUEST_CANCELLED]: ["from", "reason", "note", "late"],

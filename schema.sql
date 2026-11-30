@@ -120,6 +120,7 @@ CREATE TABLE requests (
   provider_id    CHAR(36) CHARACTER SET ascii NOT NULL,
   category_id    SMALLINT UNSIGNED NOT NULL,
   intake_session_id CHAR(36) CHARACTER SET ascii,          -- NEW: NULL when booked via plain search
+  return_of_request_id CHAR(36) CHARACTER SET ascii,       -- a return visit's original job (migration 013)
   service_type   VARCHAR(12),
   description    VARCHAR(2000) NOT NULL,
   address_text   VARCHAR(300)  NOT NULL,
@@ -155,9 +156,12 @@ CREATE TABLE requests (
   CONSTRAINT fk_req_category FOREIGN KEY (category_id) REFERENCES categories(id),
   CONSTRAINT fk_req_intake_session FOREIGN KEY (intake_session_id)
     REFERENCES intake_sessions(id),                        -- NEW
+  CONSTRAINT fk_req_return_of FOREIGN KEY (return_of_request_id)
+    REFERENCES requests(id),
 
   KEY idx_req_provider_status (provider_id, status, created_at),
-  KEY idx_req_customer_status (customer_id, status, created_at)
+  KEY idx_req_customer_status (customer_id, status, created_at),
+  KEY idx_req_return_of (return_of_request_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 

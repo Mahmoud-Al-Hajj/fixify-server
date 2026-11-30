@@ -1,4 +1,5 @@
 import type {
+  Pool,
   PoolConnection,
   ResultSetHeader,
   RowDataPacket,
@@ -31,6 +32,8 @@ export interface Request {
   providerId: string;
   categoryId: number;
   intakeSessionId: string | null;
+  // A return visit's original job (migration 013); null on a normal request.
+  returnOfRequestId: string | null;
   serviceType: ServiceType | null;
   description: string;
   addressText: string;
@@ -66,6 +69,7 @@ interface RequestRow extends RowDataPacket {
   provider_id: string;
   category_id: number;
   intake_session_id: string | null;
+  return_of_request_id: string | null;
   service_type: string | null;
   description: string;
   address_text: string;
@@ -88,14 +92,18 @@ interface RequestRow extends RowDataPacket {
 
 // auto_rejected takes the first parameter of every query that uses these
 // columns (REQUEST_COLUMNS_PARAMS); served by idx_events_request_time.
+// Qualified, so the reads can join a return visit's original (RETURN_OF_JOIN).
 const REQUEST_COLUMNS = `
-  id, customer_id, provider_id,
+  requests.id, requests.customer_id, requests.provider_id,
   EXISTS (SELECT 1 FROM job_events e
           WHERE e.request_id = requests.id AND e.event_type = ?) AS auto_rejected,
-  category_id, intake_session_id,
-  service_type, description, address_text, latitude, longitude, address_details,
-  requested_start, estimated_duration_minutes, is_urgent, status, price, revised_price, price_status,
-  paid_at, created_at, responded_at, completed_at
+  requests.category_id, requests.intake_session_id, requests.return_of_request_id,
+  requests.service_type, requests.description, requests.address_text,
+  requests.latitude, requests.longitude, requests.address_details,
+  requests.requested_start, requests.estimated_duration_minutes,
+  requests.is_urgent, requests.status, requests.price, requests.revised_price,
+  requests.price_status, requests.paid_at, requests.created_at,
+  requests.responded_at, requests.completed_at
 `;
 
 const REQUEST_COLUMNS_PARAMS = [JOB_EVENT_TYPE.REQUEST_AUTO_REJECTED];
@@ -107,6 +115,7 @@ function mapRow(row: RequestRow): Request {
     providerId: row.provider_id,
     categoryId: row.category_id,
     intakeSessionId: row.intake_session_id,
+    returnOfRequestId: row.return_of_request_id,
     serviceType: row.service_type as ServiceType | null,
     description: row.description,
     addressText: row.address_text,
@@ -131,11 +140,13 @@ function mapRow(row: RequestRow): Request {
 // What the reads show a party about the request: the category's name and the
 // other party's full name, the same values as the notification feed, and the
 // other party's phone so the viewer's app can call them. No other contact
-// detail.
+// detail. Plus, on a return visit, its original job: that job's final price
+// and when it was completed (both parties see it).
 export interface RequestNames {
   categoryName: string;
   otherPartyName: string;
   otherPartyPhone: string;
+  returnOf: { requestId: string; price: string; completedAt: string } | null;
 }
 
 export type NamedRequest = Request & RequestNames;
@@ -144,7 +155,14 @@ interface RequestNamesRow extends RowDataPacket {
   category_name: string;
   other_name: string;
   other_phone: string;
+  return_of_id: string | null;
+  return_of_price: string | null;
+  return_of_completed_at: string | null;
 }
+
+// A return visit's original, by primary key; NULL columns on a normal request.
+const RETURN_OF_JOIN =
+  "LEFT JOIN requests orig ON orig.id = requests.return_of_request_id";
 
 // The other party's column for each viewer: the only strings put into the
 // names SQL.
@@ -157,7 +175,9 @@ const OTHER_PARTY_COLUMN = {
 const nameColumns = (viewer: RequestActorRole) => `
   (SELECT name FROM categories WHERE categories.id = requests.category_id) AS category_name,
   (SELECT full_name FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_name,
-  (SELECT phone FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_phone
+  (SELECT phone FROM users WHERE users.id = requests.${OTHER_PARTY_COLUMN[viewer]}) AS other_phone,
+  orig.id AS return_of_id, orig.price AS return_of_price,
+  orig.completed_at AS return_of_completed_at
 `;
 
 function mapNames(row: RequestNamesRow): RequestNames {
@@ -165,6 +185,20 @@ function mapNames(row: RequestNamesRow): RequestNames {
     categoryName: row.category_name,
     otherPartyName: row.other_name,
     otherPartyPhone: row.other_phone,
+    returnOf: mapReturnOf(row),
+  };
+}
+
+// An original is always a completed job, which has a price.
+function mapReturnOf(row: RequestNamesRow): RequestNames["returnOf"] {
+  if (row.return_of_id === null) return null;
+  if (row.return_of_price === null || row.return_of_completed_at === null) {
+    throw new Error("A return visit's original has no price or completion");
+  }
+  return {
+    requestId: row.return_of_id,
+    price: row.return_of_price,
+    completedAt: formatMysqlDateTime(row.return_of_completed_at),
   };
 }
 
@@ -174,6 +208,7 @@ export interface InsertRequestInput {
   providerId: string;
   categoryId: number;
   intakeSessionId: string | null;
+  returnOfRequestId: string | null;
   serviceType: ServiceType | null;
   description: string;
   addressText: string;
@@ -202,15 +237,17 @@ export async function insertRequest(
     await conn.query(
       `INSERT INTO requests (
          id, customer_id, provider_id, category_id, intake_session_id,
-         service_type, description, address_text, latitude, longitude,
-         address_details, requested_start, estimated_duration_minutes, is_urgent
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         return_of_request_id, service_type, description, address_text,
+         latitude, longitude, address_details, requested_start,
+         estimated_duration_minutes, is_urgent
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.id,
         input.customerId,
         input.providerId,
         input.categoryId,
         input.intakeSessionId,
+        input.returnOfRequestId,
         input.serviceType,
         input.description,
         input.addressText,
@@ -668,7 +705,7 @@ export async function listQuotedPendingForProviders(
 
 export async function findRequestById(id: string): Promise<Request | null> {
   const [rows] = await pool.query<RequestRow[]>(
-    `SELECT ${REQUEST_COLUMNS} FROM requests WHERE id = ?`,
+    `SELECT ${REQUEST_COLUMNS} FROM requests WHERE requests.id = ?`,
     [...REQUEST_COLUMNS_PARAMS, id]
   );
   const row = rows[0];
@@ -681,7 +718,8 @@ export async function findRequestNames(
   viewer: RequestActorRole
 ): Promise<RequestNames | null> {
   const [rows] = await pool.query<RequestNamesRow[]>(
-    `SELECT ${nameColumns(viewer)} FROM requests WHERE id = ?`,
+    `SELECT ${nameColumns(viewer)} FROM requests ${RETURN_OF_JOIN}
+     WHERE requests.id = ?`,
     [id]
   );
   const row = rows[0];
@@ -695,8 +733,8 @@ export async function listRequestsForCustomer(
 ): Promise<NamedRequest[]> {
   const [rows] = await pool.query<NamedRequestRow[]>(
     `SELECT ${REQUEST_COLUMNS}, ${nameColumns(REQUEST_ACTOR_ROLE.CUSTOMER)}
-     FROM requests
-     WHERE customer_id = ? ORDER BY created_at DESC`,
+     FROM requests ${RETURN_OF_JOIN}
+     WHERE requests.customer_id = ? ORDER BY requests.created_at DESC`,
     [...REQUEST_COLUMNS_PARAMS, customerId]
   );
   return rows.map((row) => ({ ...mapRow(row), ...mapNames(row) }));
@@ -707,9 +745,49 @@ export async function listRequestsForProvider(
 ): Promise<NamedRequest[]> {
   const [rows] = await pool.query<NamedRequestRow[]>(
     `SELECT ${REQUEST_COLUMNS}, ${nameColumns(REQUEST_ACTOR_ROLE.PROVIDER)}
-     FROM requests
-     WHERE provider_id = ? ORDER BY created_at DESC`,
+     FROM requests ${RETURN_OF_JOIN}
+     WHERE requests.provider_id = ? ORDER BY requests.created_at DESC`,
     [...REQUEST_COLUMNS_PARAMS, providerId]
   );
   return rows.map((row) => ({ ...mapRow(row), ...mapNames(row) }));
+}
+
+// One of the customer's jobs with a provider, as the return-visit match
+// (libraries/return-visit-rules.ts) reads it.
+export interface ReturnVisitJob {
+  id: string;
+  categoryId: number;
+  status: RequestStatus;
+  price: string | null;
+  completedAt: string | null;
+  returnOfRequestId: string | null;
+}
+
+// Every job of this customer with this provider: the originals and the return
+// visits to them. On the transaction's connection when booking, after the
+// booking locks. Served by idx_req_customer_status (customer_id prefix).
+export async function listJobsWithProvider(
+  customerId: string,
+  providerId: string,
+  db: Pool | PoolConnection = pool
+): Promise<ReturnVisitJob[]> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT id, category_id, status, price, completed_at, return_of_request_id
+     FROM requests WHERE customer_id = ? AND provider_id = ?`,
+    [customerId, providerId]
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    categoryId: Number(row.category_id),
+    status: row.status as RequestStatus,
+    price: row.price === null ? null : String(row.price),
+    completedAt:
+      row.completed_at === null
+        ? null
+        : formatMysqlDateTime(String(row.completed_at)),
+    returnOfRequestId:
+      row.return_of_request_id === null
+        ? null
+        : String(row.return_of_request_id),
+  }));
 }

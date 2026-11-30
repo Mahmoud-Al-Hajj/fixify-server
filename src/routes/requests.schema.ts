@@ -85,6 +85,9 @@ const bookingBase = {
   // Required: accepting a quote creates the first visit from it.
   requestedStart: localDateTime,
   isUrgent: z.boolean().default(false),
+  // The customer says this is about their last job with the provider
+  // (GET /requests/return-match); linked only if it still matches.
+  isReturnVisit: z.boolean().default(false),
 };
 
 // A half pin names the coordinate that is missing.
@@ -150,6 +153,19 @@ export const listRequestsQuerySchema = z.strictObject({
   role: z.enum(REQUEST_ACTOR_ROLE),
 });
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
+
+// GET /requests/return-match: the provider and category of the booking the
+// customer is about to send. Parsed from the raw strings, like the provider
+// search query.
+export const returnMatchQuerySchema = z.strictObject({
+  providerId: z.uuid(),
+  categoryId: z
+    .string()
+    .regex(/^\d+$/, "Expected a positive whole number")
+    .transform(Number)
+    .pipe(z.number().int().positive().max(65535)),
+});
+export type ReturnMatchQuery = z.infer<typeof returnMatchQuerySchema>;
 
 // DECIMAL(10,2) carried as a string end to end, never parsed to a number. The
 // digit limits cap it at 99999999.99; the second check rejects zero. Also the

@@ -8,6 +8,7 @@ import {
   createReviewSchema,
   saveRequestItemsSchema,
   listRequestsQuerySchema,
+  returnMatchQuerySchema,
   proposeQuoteSchema,
   requestIdParamsSchema,
   visitIdParamsSchema,
@@ -20,6 +21,7 @@ import {
 import {
   createRequestHandler,
   listRequestsHandler,
+  getReturnMatchHandler,
   getRequestHandler,
   getIssueCardHandler,
   getRequestTimelineHandler,
@@ -57,6 +59,12 @@ requestsRouter.get(
   "/",
   validate("query", listRequestsQuerySchema),
   listRequestsHandler
+);
+// Before "/:id", whose uuid check would answer it with a 400.
+requestsRouter.get(
+  "/return-match",
+  validate("query", returnMatchQuerySchema),
+  getReturnMatchHandler
 );
 requestsRouter.get(
   "/:id",

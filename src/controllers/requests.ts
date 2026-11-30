@@ -28,6 +28,7 @@ import type {
   ProposeQuoteBody,
   ProposeRescheduleBody,
   RequestIdParams,
+  ReturnMatchQuery,
   RequestPhotoParams,
   SaveRequestItemsBody,
   VisitIdParams,
@@ -109,6 +110,20 @@ export async function listRequestsHandler(
     cancelWindow,
   }));
   res.status(200).json({ requests });
+}
+
+export async function getReturnMatchHandler(
+  req: Request,
+  res: Response<unknown, QueryLocals<ReturnMatchQuery>>
+): Promise<void> {
+  const customer = requireUser(req);
+  const { providerId, categoryId } = res.locals.query;
+  const match = await requestBookingService.findReturnMatch(
+    customer.id,
+    providerId,
+    categoryId
+  );
+  res.status(200).json({ match });
 }
 
 export async function rejectRequestHandler(

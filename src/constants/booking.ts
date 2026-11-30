@@ -40,3 +40,8 @@ export const EARLY_START_LIMIT_HOURS = 24;
 // that visit's scheduled end. Before the window, and after a missed visit's
 // end, the cancel is free.
 export const CANCEL_CUTOFF_HOURS = 3;
+
+// A booking with the same provider, in the same category, within this long
+// after the customer's last job with them was completed may be sent as a
+// return visit (a free or cheaper visit to fix that job).
+export const RETURN_VISIT_WINDOW_HOURS = 24;

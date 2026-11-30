@@ -5,6 +5,7 @@ import {
   CANCEL_CUTOFF_HOURS,
   DEFAULT_VISIT_MINUTES,
   PIN_BOUNDS,
+  RETURN_VISIT_WINDOW_HOURS,
 } from "../constants/booking";
 import {
   CANCEL_REASON,
@@ -26,6 +27,7 @@ import type { toMessageView } from "../controllers/intake";
 import type { toRequestPhotoView } from "../controllers/requests";
 import { MAX_PHOTOS_PER_REQUEST } from "../libraries/request-photos";
 import type { CancelWindowView, IssueCard } from "../libraries/request-reads";
+import type { ReturnMatch } from "../libraries/return-visit-rules";
 import { MAX_PHOTOS } from "../middlewares/upload";
 import type { RequestItem } from "../models-db/request-items";
 import type { NamedRequest, Request } from "../models-db/requests";
@@ -42,6 +44,7 @@ import {
   fromSessionSchema,
   listRequestsQuerySchema,
   proposeQuoteSchema,
+  returnMatchQuerySchema,
   proposeRescheduleSchema,
   requestIdParamsSchema,
   requestPhotoParamsSchema,
@@ -83,6 +86,10 @@ const request = z
     intakeSessionId: documented(z.uuid().nullable(), {
       description:
         "The intake session it was booked from; null for a booking from search.",
+    }),
+    returnOfRequestId: documented(z.uuid().nullable(), {
+      description:
+        "On a return visit, the completed job it returns to; null on a normal request, including one sent with isReturnVisit true that no longer matched.",
     }),
     serviceType: z.enum(SERVICE_TYPE).nullable(),
     description: z.string(),
@@ -138,6 +145,17 @@ const request = z
   .register(docsRegistry, { id: "Request" });
 sameShape<z.output<typeof request>, Request>(true);
 
+// libraries/return-visit-rules.ts ReturnMatch: a completed job a booking can
+// return to. Also a return visit's returnOf.
+const returnMatch = z
+  .object({ requestId: z.uuid(), price: decimal, completedAt: wallClock })
+  .register(docsRegistry, {
+    id: "ReturnMatch",
+    description:
+      "A completed job: price is its final price (a return visit to it is quoted 0 or below it), completedAt when it was completed.",
+  });
+sameShape<z.output<typeof returnMatch>, ReturnMatch>(true);
+
 // models-db/requests.ts NamedRequest. The model types categoryName as a
 // string; every category name is one of CATEGORY_NAMES.
 const namedRequest = request
@@ -151,6 +169,10 @@ const namedRequest = request
       description:
         "The other party's phone (the provider's for a customer, the customer's for a provider), so the app can call them. Only on the list, the detail and the visit actions.",
       examples: ["+961 3 123 456"],
+    }),
+    returnOf: documented(returnMatch.nullable(), {
+      description:
+        "On a return visit, its original job: its final price and when it was completed. null on a normal request.",
     }),
   })
   .register(docsRegistry, { id: "NamedRequest" });
@@ -417,7 +439,7 @@ export const requestsPaths: Paths = {
       summary: "Book a provider",
       description: whoCanCall(
         "any signed-in user, as the customer (not with themselves)",
-        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending and holds no time until the provider quotes it. 409 CUSTOMER_TIME_CONFLICT: you already have a pending request or booked visit at an overlapping time, with any provider (error.details.requestId). 409 SLOT_HELD: the provider's open visit or another quote holds that time. A provider who is not accepting jobs is a 409; a session already booked is a 409.`
+        `Two shapes. From search: send description, estimatedDurationMinutes and optionally serviceType. From an intake session: send intakeSessionId and none of those three; the server takes them from the session and its diagnosis. latitude and longitude (the map pin, inside Lebanon's box: latitude ${PIN_BOUNDS.south}–${PIN_BOUNDS.north}, longitude ${PIN_BOUNDS.west}–${PIN_BOUNDS.east}, at most 6 decimals) are optional but sent together; a blank addressDetails is stored as null. requestedStart must be in the future: pick one from GET /providers/{id}/slots. The request starts pending and holds no time until the provider quotes it. 409 CUSTOMER_TIME_CONFLICT: you already have a pending request or booked visit at an overlapping time, with any provider (error.details.requestId). 409 SLOT_HELD: the provider's open visit or another quote holds that time. A provider who is not accepting jobs is a 409; a session already booked is a 409. isReturnVisit (default false): the customer says this is about their last job with the provider (see GET /requests/return-match); it is linked (returnOfRequestId set) only if that job still matches, else a normal request is created with no error.`
       ),
       requestBody: jsonBody(createRequestSchema, {
         shownAs: {
@@ -476,6 +498,45 @@ export const requestsPaths: Paths = {
         200: jsonResponse(
           "The requests",
           z.object({ requests: z.array(requestListItem) })
+        ),
+        ...errors(400, 401),
+      },
+    },
+  },
+  "/requests/return-match": {
+    get: {
+      ...ON_REQUEST,
+      operationId: "getReturnMatch",
+      summary: "The job a booking would return to",
+      description: whoCanCall(
+        "any signed-in user, as the customer",
+        `Before booking this provider in this category: your most recently completed job with them in it, if it was completed less than ${RETURN_VISIT_WINDOW_HOURS} hours ago and no return visit to it is pending, scheduled or in progress. Otherwise match is null (no older job is offered instead). Send isReturnVisit true with POST /requests to book it as a return visit. Unknown query parameters are a 400.`
+      ),
+      parameters: parameters("query", returnMatchQuerySchema, {
+        providerId: {
+          description: "The provider you are about to book.",
+          example: TONY.id,
+        },
+        categoryId: {
+          description: "The trade of the booking, an id from GET /categories.",
+          example: "2",
+        },
+      }),
+      responses: {
+        200: jsonResponse(
+          "The match, or null",
+          documented(z.object({ match: returnMatch.nullable() }), {
+            examples: [
+              {
+                match: {
+                  requestId: "00000000-0000-4000-8000-000000000001",
+                  price: "45.00",
+                  completedAt: "2026-09-29T10:15:00.000",
+                },
+              },
+              { match: null },
+            ],
+          })
         ),
         ...errors(400, 401),
       },

@@ -1022,6 +1022,10 @@ async function overlapChecks(): Promise<void> {
     categories.find((c) => at(c, "name") === "Plumber"),
     "id"
   );
+  const otherTrade = at(
+    categories.find((c) => at(c, "name") === "Electrician"),
+    "id"
+  );
   const register = async (who: string, extra: Json) => {
     const email = `overlap-${run}-${who}@test.fixify`;
     const registered = await step(`overlap: register ${who}`, 201, () =>
@@ -1689,6 +1693,112 @@ async function overlapChecks(): Promise<void> {
       );
     }
   }
+
+  // 24. A return visit within 24 hours of a completed job. The job is moved
+  // to an hour from now so the provider may start and complete it today.
+  day = nextDay();
+  const original = await booked(alice, day, "10:00");
+  await accepted(original, alice);
+  const originalVisit = text(
+    list(
+      await step("visit of the job to return to", 200, () =>
+        api("GET", `/requests/${original}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const originalResched = `/requests/${original}/visits/${originalVisit}/reschedule`;
+  await step("provider moves it to an hour from now", 200, () =>
+    post(provider.token, originalResched, {
+      start: formatWallClock(new Date(beirutNow().getTime() + 3_600_000)),
+    })
+  );
+  await step("customer accepts", 200, () =>
+    post(alice, `${originalResched}/accept`)
+  );
+  await step("provider starts it", 200, () =>
+    post(provider.token, `/requests/${original}/start`)
+  );
+  await step("provider completes it", 200, () =>
+    post(provider.token, `/requests/${original}/complete`)
+  );
+  const returnMatch = (trade: unknown) =>
+    api(
+      "GET",
+      `/requests/return-match?providerId=${provider.id}&categoryId=${String(trade)}`,
+      alice
+    );
+  await step(
+    "return match: the completed job",
+    200,
+    () => returnMatch(categoryId),
+    [
+      ["match.requestId", original],
+      ["match.price", "25.00"],
+    ]
+  );
+  await step(
+    "return match: another trade has none",
+    200,
+    () => returnMatch(otherTrade),
+    [["match", null]]
+  );
+  day = nextDay();
+  const bookReturn = (time: string, isReturnVisit: boolean) =>
+    api("POST", "/requests", alice, {
+      providerId: provider.id,
+      categoryId,
+      addressText: "Hamra, return visit test",
+      requestedStart: `${day}T${time}:00.000`,
+      description: "The leak is back",
+      estimatedDurationMinutes: 60,
+      isReturnVisit,
+    });
+  const returnVisit = text(
+    await step(
+      "book it as a return visit",
+      201,
+      () => bookReturn("10:00", true),
+      [["request.returnOfRequestId", original]]
+    ),
+    "request.id"
+  );
+  await step(
+    "its details carry returnOf",
+    200,
+    () => api("GET", `/requests/${returnVisit}`, provider.token),
+    [
+      ["request.returnOf.requestId", original],
+      ["request.returnOf.price", "25.00"],
+    ]
+  );
+  const created = list(
+    await step("its timeline", 200, () =>
+      api("GET", `/requests/${returnVisit}/timeline`, provider.token)
+    ),
+    "timeline"
+  )[0];
+  if (
+    at(created, "type") !== JOB_EVENT_TYPE.REQUEST_CREATED ||
+    at(created, "details.returnOfRequestId") !== original
+  ) {
+    throw new SmokeFailure(
+      `request_created is wrong: ${JSON.stringify(created)}`
+    );
+  }
+  await step(
+    "a second return visit while the first is open is normal",
+    201,
+    () => bookReturn("13:00", true),
+    [["request.returnOfRequestId", null]]
+  );
+  await step(
+    "isReturnVisit false books a normal request",
+    201,
+    () => bookReturn("16:00", false),
+    [["request.returnOfRequestId", null]]
+  );
 
   // 10. Two quotes on overlapping times at once: one wins.
   day = nextDay();

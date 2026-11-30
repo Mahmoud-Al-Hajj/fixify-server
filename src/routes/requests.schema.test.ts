@@ -300,3 +300,28 @@ for (const [name, body, path] of CANCEL_FAILS) {
     assert.equal(result.error?.issues[0]?.path.join("."), path);
   });
 }
+
+// isReturnVisit: optional on both shapes, false when absent.
+for (const [shape, body] of SHAPES) {
+  test(`isReturnVisit: a ${shape} body defaults it to false`, () => {
+    const result = createRequestSchema.safeParse(body);
+    assert.ok(result.success);
+    assert.equal(result.data.isReturnVisit, false);
+  });
+  test(`isReturnVisit: a ${shape} body takes true`, () => {
+    const result = createRequestSchema.safeParse({
+      ...body,
+      isReturnVisit: true,
+    });
+    assert.ok(result.success);
+    assert.equal(result.data.isReturnVisit, true);
+  });
+  test(`isReturnVisit: a ${shape} body refuses a string`, () => {
+    const result = createRequestSchema.safeParse({
+      ...body,
+      isReturnVisit: "yes",
+    });
+    assert.ok(!result.success);
+    assert.equal(result.error.issues[0]?.path.join("."), "isReturnVisit");
+  });
+}
