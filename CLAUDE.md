@@ -207,6 +207,17 @@ permanent); no match books a normal request without an error. The link shows as
 reads, and `returnOfRequestId` in the `request_created` payload (no separate event). A
 return visit is not a follow-up visit (`POST /requests/:id/visits`): it is a new request.
 
+A return visit is quoted free (`0`) or strictly below its original's final `price`, first
+quote and revision alike (`assertQuotePrice`, `libraries/quote-rules.ts`, integer cents from
+the digits, never a float): 400 `RETURN_VISIT_PRICE`, `details: { cap }` otherwise. The cap
+holds after the 24 hours (the link is permanent), and a chain only gets stricter: a cap of
+`0.00` allows only `0`. A normal request is refused at `0` (400 `VALIDATION_FAILED`, checked
+in the service, not the schema). A completed job priced `0.00` cannot be marked paid (409).
+Turning down a return visit needs a reason (`REJECT_REASON`,
+`constants/reject-reason.ts`: `not_related_to_my_work`, `cannot_come`, `other` with a note
+of at most 300); a normal request takes no reason (400). The `request_rejected` payload is
+`{ reason, note? }`, both public.
+
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
 (`libraries/requests.ts`), run from `server.ts` on start and then every 15 minutes. It is
@@ -228,7 +239,8 @@ and `price_status` is `proposed`. Accepting copies `revised_price` into `price` 
 it; declining just clears it. Both return `price_status` to `accepted`. A job cannot be
 completed while a revision is waiting (the completing UPDATE checks it). Cancelling
 withdraws a waiting revision first; the agreed price stays. `chk_req_revision` (migration
-005) allows `revised_price` only while `proposed` on an `in_progress` job. The agreed price
+005) allows `revised_price` only while `proposed` on an `in_progress` job. On a return
+visit the revision has the same cap as the first quote. The agreed price
 is always `requests.price`: never derive or restore a price from `job_events`, which are
 an audit trail only.
 
