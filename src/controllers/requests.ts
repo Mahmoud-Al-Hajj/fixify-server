@@ -103,9 +103,10 @@ export async function listRequestsHandler(
   } else {
     items = await requestReadsService.listRequestsForProvider(user.id);
   }
-  const requests = items.map(({ request, nextVisit }) => ({
+  const requests = items.map(({ request, nextVisit, cancelWindow }) => ({
     ...request,
     nextVisit: nextVisit === null ? null : toVisitView(nextVisit, request),
+    cancelWindow,
   }));
   res.status(200).json({ requests });
 }
@@ -231,13 +232,15 @@ export async function getRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
-  const { revisionReason, items, ...details } =
+  const { revisionReason, items, cancelWindow, ...details } =
     await requestReadsService.getRequestDetailsForActor(
       res.locals.params.id,
       user.id
     );
   const view = toRequestDetailsView(details);
-  res.status(200).json({ request: { ...view.request, revisionReason, items } });
+  res.status(200).json({
+    request: { ...view.request, revisionReason, items, cancelWindow },
+  });
 }
 
 export async function proposeRescheduleHandler(

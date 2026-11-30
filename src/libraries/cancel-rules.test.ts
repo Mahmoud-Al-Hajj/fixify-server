@@ -14,6 +14,7 @@ import {
 import {
   assertCancelAllowed,
   assertCancelReasonForRole,
+  cancelWindowView,
   type CancelCheck,
 } from "./cancel-rules";
 
@@ -95,6 +96,24 @@ for (const [name, change] of REFUSED) {
     );
   });
 }
+
+const VISIT = {
+  scheduledStart: "2026-10-15T12:00:00.000",
+  scheduledEnd: "2026-10-15T13:00:00.000",
+};
+
+test("cancel window view: a scheduled job shows its visit's window", () => {
+  assert.deepEqual(cancelWindowView(REQUEST_STATUS.SCHEDULED, VISIT), {
+    closesAt: "2026-10-15T09:00:00.000",
+    reopensAt: "2026-10-15T13:00:00.000",
+  });
+});
+
+test("cancel window view: null on any other job or with no open visit", () => {
+  assert.equal(cancelWindowView(REQUEST_STATUS.IN_PROGRESS, VISIT), null);
+  assert.equal(cancelWindowView(REQUEST_STATUS.PENDING, null), null);
+  assert.equal(cancelWindowView(REQUEST_STATUS.SCHEDULED, null), null);
+});
 
 const { CUSTOMER, PROVIDER } = REQUEST_ACTOR_ROLE;
 const ROLE_REASONS: Array<[RequestActorRole, CancelReason, boolean]> = [

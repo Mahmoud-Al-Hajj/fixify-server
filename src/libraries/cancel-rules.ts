@@ -14,7 +14,7 @@ import {
   type RequestActorRole,
   type RequestStatus,
 } from "../constants/request-status";
-import { formatWallClock } from "../models-db/format-datetime";
+import { formatWallClock, wallClockToDate } from "../models-db/format-datetime";
 
 // The cancel window of one visit, as Beirut wall-clock Dates: closed from
 // CANCEL_CUTOFF_HOURS before its start until its scheduled end.
@@ -47,6 +47,26 @@ export function cancelWindowClosedError(
     closesAt: formatWallClock(window.closesAt),
     reopensAt: formatWallClock(window.reopensAt),
   });
+}
+
+// What a read shows (GET /requests, GET /requests/:id): the window of a
+// scheduled job's earliest open visit, so the client compares times and never
+// does hour arithmetic; null on any other job.
+export function cancelWindowView(
+  status: RequestStatus,
+  earliestOpenVisit: { scheduledStart: string; scheduledEnd: string } | null
+): { closesAt: string; reopensAt: string } | null {
+  if (status !== REQUEST_STATUS.SCHEDULED || earliestOpenVisit === null) {
+    return null;
+  }
+  const window = cancelWindowOf({
+    start: wallClockToDate(earliestOpenVisit.scheduledStart),
+    end: wallClockToDate(earliestOpenVisit.scheduledEnd),
+  });
+  return {
+    closesAt: formatWallClock(window.closesAt),
+    reopensAt: formatWallClock(window.reopensAt),
+  };
 }
 
 export function assertCancelReasonForRole(

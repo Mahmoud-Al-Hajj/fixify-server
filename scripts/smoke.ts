@@ -1616,6 +1616,31 @@ async function overlapChecks(): Promise<void> {
     () => post(alice, `${soonResched}/accept`),
     [["request.visits.0.scheduledStart", soon]]
   );
+  const soonWindow: Array<[string, unknown]> = [
+    [
+      "closesAt",
+      formatWallClock(new Date(soonStart.getTime() - 3 * 3_600_000)),
+    ],
+    ["reopensAt", formatWallClock(new Date(soonStart.getTime() + 3_600_000))],
+  ];
+  await step(
+    "its details show the cancel window",
+    200,
+    () => api("GET", `/requests/${soonJob}`, alice),
+    soonWindow.map(([key, value]) => [`request.cancelWindow.${key}`, value])
+  );
+  await step(
+    "refused: the customer proposes a new time inside the window",
+    409,
+    () => post(alice, soonResched, { start: `${day}T12:00:00.000` }),
+    [
+      ["error.code", ERROR_CODE.CANCEL_WINDOW_CLOSED],
+      ...soonWindow.map(([key, value]): [string, unknown] => [
+        `error.details.${key}`,
+        value,
+      ]),
+    ]
+  );
   const soonCancel = `/requests/${soonJob}/cancel`;
   await step(
     "refused: cancel without a reason",
@@ -1635,14 +1660,10 @@ async function overlapChecks(): Promise<void> {
     () => post(alice, soonCancel, changedPlans),
     [
       ["error.code", ERROR_CODE.CANCEL_WINDOW_CLOSED],
-      [
-        "error.details.closesAt",
-        formatWallClock(new Date(soonStart.getTime() - 3 * 3_600_000)),
-      ],
-      [
-        "error.details.reopensAt",
-        formatWallClock(new Date(soonStart.getTime() + 3_600_000)),
-      ],
+      ...soonWindow.map(([key, value]): [string, unknown] => [
+        `error.details.${key}`,
+        value,
+      ]),
     ]
   );
   const lateNote = "A family emergency; I have to travel today.";

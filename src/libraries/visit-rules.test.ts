@@ -38,6 +38,7 @@ const base: RescheduleCheck = {
   proposal: OPEN,
   actorUserId: CUSTOMER,
   now: NOW,
+  visit: { start: at("2026-10-18T09:00"), end: at("2026-10-18T10:00") },
   newStart: null,
 };
 
@@ -185,6 +186,53 @@ for (const [name, change, errorClass] of REFUSED) {
       () => assertRescheduleAction({ ...base, ...change }),
       (err: unknown) => err instanceof errorClass
     );
+  });
+}
+
+// The cancel window of the visit being moved (2026-10-18 09:00-10:00) is
+// closed from 06:00 until 10:00: no new proposal on a scheduled job.
+const proposeNow = (now: string, change: Partial<RescheduleCheck> = {}) => ({
+  ...base,
+  action: RESCHEDULE_ACTION.PROPOSE,
+  proposal: null,
+  newStart: at("2026-10-21T10:00"),
+  now: at(now),
+  ...change,
+});
+
+const WINDOW: Array<[string, RescheduleCheck, boolean]> = [
+  ["propose just before the window", proposeNow("2026-10-18T05:59"), true],
+  ["propose at the cutoff", proposeNow("2026-10-18T06:00"), false],
+  ["propose during the visit", proposeNow("2026-10-18T09:30"), false],
+  ["propose at the visit's end", proposeNow("2026-10-18T10:00"), true],
+  [
+    "propose inside the window on a job in progress",
+    proposeNow("2026-10-18T07:00", {
+      requestStatus: REQUEST_STATUS.IN_PROGRESS,
+    }),
+    true,
+  ],
+  [
+    "accept an earlier proposal inside the window",
+    { ...base, now: at("2026-10-18T07:00") },
+    true,
+  ],
+];
+
+for (const [name, check, allowed] of WINDOW) {
+  test(`reschedule window: ${name} is ${allowed ? "allowed" : "refused"}`, () => {
+    if (allowed) {
+      assert.doesNotThrow(() => assertRescheduleAction(check));
+    } else {
+      assert.throws(
+        () => assertRescheduleAction(check),
+        (err: unknown) =>
+          err instanceof ConflictError &&
+          err.code === ERROR_CODE.CANCEL_WINDOW_CLOSED &&
+          err.details?.closesAt === "2026-10-18T06:00:00.000" &&
+          err.details.reopensAt === "2026-10-18T10:00:00.000"
+      );
+    }
   });
 }
 

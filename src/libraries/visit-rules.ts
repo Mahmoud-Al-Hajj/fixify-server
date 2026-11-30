@@ -16,7 +16,15 @@ import {
   InvalidTransitionError,
   ValidationError,
 } from "../constants/errors";
-import { EARLY_START_LIMIT_HOURS } from "../constants/booking";
+import {
+  CANCEL_CUTOFF_HOURS,
+  EARLY_START_LIMIT_HOURS,
+} from "../constants/booking";
+import {
+  cancelWindowClosedError,
+  cancelWindowOf,
+  isWindowClosed,
+} from "./cancel-rules";
 
 export const RESCHEDULE_ACTION = {
   PROPOSE: "propose",
@@ -42,6 +50,8 @@ export interface RescheduleCheck {
   proposal: { start: Date; by: string } | null;
   actorUserId: string;
   now: Date;
+  // The visit's current times, for the cancel window.
+  visit: { start: Date; end: Date };
   // The time being proposed; propose only.
   newStart: Date | null;
 }
@@ -50,6 +60,10 @@ export interface RescheduleCheck {
 // other accepts or declines; the proposer withdraws. One open proposal per
 // visit. A proposal whose time has passed can no longer be accepted, but can
 // still be declined or withdrawn. Working hours are checked by the caller.
+// On a scheduled job, no new time may be proposed inside the visit's cancel
+// window (cancel-rules.ts): the time cannot be dodged by moving it. Answering
+// an earlier proposal stays allowed, since both parties agree; a job in
+// progress (a follow-up visit) cancels freely, so it has no window.
 export function assertRescheduleAction(check: RescheduleCheck): void {
   if (!RESCHEDULABLE_DURING.includes(check.requestStatus)) {
     throw new InvalidTransitionError(
@@ -63,6 +77,16 @@ export function assertRescheduleAction(check: RescheduleCheck): void {
   }
   const { proposal } = check;
   if (check.action === RESCHEDULE_ACTION.PROPOSE) {
+    const window = cancelWindowOf(check.visit);
+    if (
+      check.requestStatus === REQUEST_STATUS.SCHEDULED &&
+      isWindowClosed(window, check.now)
+    ) {
+      throw cancelWindowClosedError(
+        `The visit is less than ${CANCEL_CUTOFF_HOURS} hours away; a new time can no longer be proposed.`,
+        window
+      );
+    }
     if (proposal !== null) {
       throw new ConflictError(
         "A new time is already proposed for this visit; it must be answered or withdrawn first"

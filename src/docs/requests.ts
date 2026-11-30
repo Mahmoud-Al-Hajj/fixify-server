@@ -25,7 +25,7 @@ import { VISIT_STATUS } from "../constants/visit-status";
 import type { toMessageView } from "../controllers/intake";
 import type { toRequestPhotoView } from "../controllers/requests";
 import { MAX_PHOTOS_PER_REQUEST } from "../libraries/request-photos";
-import type { IssueCard } from "../libraries/request-reads";
+import type { CancelWindowView, IssueCard } from "../libraries/request-reads";
 import { MAX_PHOTOS } from "../middlewares/upload";
 import type { RequestItem } from "../models-db/request-items";
 import type { NamedRequest, Request } from "../models-db/requests";
@@ -183,6 +183,18 @@ type VisitView = Omit<Visit, "requestId" | "providerId" | "proposedBy"> & {
 };
 sameShape<z.output<typeof visit>, VisitView>(true);
 
+// libraries/cancel-rules.ts cancelWindowView, on the list and the detail.
+const cancelWindow = documented(
+  z
+    .object({ closesAt: wallClock, reopensAt: wallClock })
+    .register(docsRegistry, { id: "CancelWindow" })
+    .nullable(),
+  {
+    description: `On a scheduled job, the cancel window of its earliest open visit: from closesAt (${CANCEL_CUTOFF_HOURS} hours before it starts) until reopensAt (its scheduled end), a cancel needs reason other with a note and no new time can be proposed. Compare with the clock; null on any other job.`,
+  }
+);
+sameShape<z.output<typeof cancelWindow>, CancelWindowView>(true);
+
 // controllers/requests.ts listRequestsHandler. Checked against the model
 // types; the controller's own code is not covered.
 const requestListItem = namedRequest
@@ -190,11 +202,15 @@ const requestListItem = namedRequest
     nextVisit: documented(visit.nullable(), {
       description: "The next visit that is not done or cancelled, or null.",
     }),
+    cancelWindow,
   })
   .register(docsRegistry, { id: "RequestListItem" });
 sameShape<
   z.output<typeof requestListItem>,
-  NamedRequestAsServed & { nextVisit: VisitView | null }
+  NamedRequestAsServed & {
+    nextVisit: VisitView | null;
+    cancelWindow: CancelWindowView;
+  }
 >(true);
 
 // controllers/requests.ts toRequestDetailsView: every
@@ -246,6 +262,7 @@ const requestDetailsWithReason = z
           "Why the provider revised the quote, while the revision waits for the customer (job in_progress, priceStatus proposed, revisedPrice set). null otherwise, including after it is accepted or declined.",
         examples: ["The valve is corroded and has to be replaced too."],
       }),
+      cancelWindow,
     }),
   })
   .register(docsRegistry, { id: "RequestDetailsWithReason" });
@@ -257,6 +274,7 @@ sameShape<
       hasReview: boolean;
       revisionReason: string | null;
       items: RequestItem[];
+      cancelWindow: CancelWindowView;
     };
   }
 >(true);
@@ -806,7 +824,7 @@ export const requestsPaths: Paths = {
       summary: "Propose a new start for a visit",
       description: whoCanCall(
         "the request's customer or provider",
-        "For a scheduled visit while the job is scheduled or in progress; one open proposal per visit. A customer's time must fit the provider's working hours. The visit keeps its length; the other party accepts or declines. 409 CUSTOMER_TIME_CONFLICT when the time overlaps the customer's other pending request or booked visit, with any provider: error.details.requestId for the customer, no details for the provider."
+        "For a scheduled visit while the job is scheduled or in progress; one open proposal per visit. A customer's time must fit the provider's working hours. The visit keeps its length; the other party accepts or declines. 409 CUSTOMER_TIME_CONFLICT when the time overlaps the customer's other pending request or booked visit, with any provider: error.details.requestId for the customer, no details for the provider. On a scheduled job, 409 CANCEL_WINDOW_CLOSED from 3 hours before the visit starts until its scheduled end (details.closesAt, reopensAt); answering an earlier proposal is still allowed."
       ),
       parameters: VISIT_IDS,
       requestBody: jsonBody(proposeRescheduleSchema, {
