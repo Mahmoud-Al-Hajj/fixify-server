@@ -176,6 +176,22 @@ Six statuses: `pending`, `scheduled`, `in_progress`, `completed`, `rejected`, `c
 The intake session is not part of this lifecycle — a request starts at `pending` when it
 is created.
 
+**Cancelling.** Every cancel carries a reason from the caller's role
+(`CANCEL_REASONS_BY_ROLE`, `constants/cancel-reason.ts`): the customer `changed_plans`,
+`found_someone_else`, `provider_no_show`, `other`; the provider `cannot_make_it`,
+`customer_no_show`, `job_not_suitable`, `other`. A note (trimmed, at most 300) is required
+with `other`. No column: the reason lives in the `request_cancelled` payload
+`{ from, reason, note?, late? }`, all four public.
+
+**The cancel window.** A `scheduled` job cannot be cancelled from `CANCEL_CUTOFF_HOURS` (3)
+before its earliest open visit starts until that visit's `scheduled_end` (closed exactly at
+the cutoff): 409 `CANCEL_WINDOW_CLOSED`, `details: { closesAt, reopensAt }`. Reason `other`
+with a note still cancels, as a late cancel (`late: true`). Before the window, and after a
+missed visit's end, the cancel is free; `pending` and `in_progress` jobs have no window. The
+rule is pure (`libraries/cancel-rules.ts`, `now` passed in) and runs inside the cancel
+transaction after `lockRequestForUpdate`, on the open visits read there, so a racing
+reschedule accept (which locks the request row first) cannot slip past it.
+
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
 (`libraries/requests.ts`), run from `server.ts` on start and then every 15 minutes. It is
