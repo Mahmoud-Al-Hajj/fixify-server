@@ -195,6 +195,18 @@ window no new time may be proposed for that visit (below). `GET /requests` and
 `GET /requests/:id` carry `cancelWindow: { closesAt, reopensAt } | null` (`cancelWindowView`),
 so the client compares times and keeps no 3-hour constant of its own.
 
+**Return visits.** A booking may return to the customer's last job with the same
+provider in the same category, to have it put right: the most recently completed one,
+completed less than `RETURN_VISIT_WINDOW_HOURS` (24) ago, with no return visit to it
+`pending`, `scheduled` or `in_progress` (no fallback to an older job). The rule is pure
+(`pickReturnMatch`, `libraries/return-visit-rules.ts`). `GET /requests/return-match` asks it
+before booking; `POST /requests` with `isReturnVisit: true` asks it again after
+`lockBookingParties` and, on a match, sets `requests.return_of_request_id` (migration 013,
+permanent); no match books a normal request without an error. The link shows as
+`returnOfRequestId` on every request, `returnOf { requestId, price, completedAt }` on the
+reads, and `returnOfRequestId` in the `request_created` payload (no separate event). A
+return visit is not a follow-up visit (`POST /requests/:id/visits`): it is a new request.
+
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
 (`libraries/requests.ts`), run from `server.ts` on start and then every 15 minutes. It is
@@ -508,6 +520,8 @@ options laid out.
   keeps working in between.
 - Migration 012 (`requests.latitude`, `longitude`, `address_details`) must be applied
   before deploying the code that reads it, or every request read fails.
+- Migration 013 (`requests.return_of_request_id`) must be applied before deploying the
+  code that reads it, or every request read fails.
 
 
 ### Operations that require a transaction
