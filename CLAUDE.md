@@ -190,7 +190,10 @@ with a note still cancels, as a late cancel (`late: true`). Before the window, a
 missed visit's end, the cancel is free; `pending` and `in_progress` jobs have no window. The
 rule is pure (`libraries/cancel-rules.ts`, `now` passed in) and runs inside the cancel
 transaction after `lockRequestForUpdate`, on the open visits read there, so a racing
-reschedule accept (which locks the request row first) cannot slip past it.
+reschedule accept (which locks the request row first) cannot slip past it. Inside the same
+window no new time may be proposed for that visit (below). `GET /requests` and
+`GET /requests/:id` carry `cancelWindow: { closesAt, reopensAt } | null` (`cancelWindowView`),
+so the client compares times and keeps no 3-hour constant of its own.
 
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
@@ -241,6 +244,9 @@ A reschedule updates the visit row in place (`proposed_start` / `proposed_by`, t
 confirmed by the other party). There is no `rescheduled` status — the history lives in
 `job_events`. Either party proposes a new start for a `scheduled` visit while the job is
 `scheduled` or `in_progress`; the other accepts or declines; the proposer can withdraw.
+On a `scheduled` job, a propose inside the visit's cancel window (from 3 hours before its
+start until its end) is a 409 `CANCEL_WINDOW_CLOSED`; answering an earlier proposal stays
+allowed, and a job `in_progress` has no window.
 One open proposal per visit (`chk_visits_proposal`, migration 006, which also limits it
 to `scheduled` visits; starting or cancelling a visit clears it). A customer's time must
 fit the provider's working hours (`fitsWorkingHours`); the provider's need not. Accepting
