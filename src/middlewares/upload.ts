@@ -36,19 +36,27 @@ export function uploadPhotos(
       );
       return;
     }
-    const files = Array.isArray(req.files) ? req.files : [];
-    const photos: Photo[] = [];
-    for (const { buffer } of files) {
-      if (buffer.subarray(0, 3).equals(JPEG_MAGIC)) {
-        photos.push({ buffer, extension: "jpg" });
-      } else if (buffer.subarray(0, 8).equals(PNG_MAGIC)) {
-        photos.push({ buffer, extension: "png" });
-      } else {
-        next(new ValidationError("Only JPEG and PNG photos are accepted"));
-        return;
-      }
+    const photos = sniffPhotos(Array.isArray(req.files) ? req.files : []);
+    if (photos === null) {
+      next(new ValidationError("Only JPEG and PNG photos are accepted"));
+      return;
     }
     res.locals.photos = photos;
     next();
   });
+}
+
+// null when any file is not a JPEG or PNG by its first bytes.
+function sniffPhotos(files: readonly Express.Multer.File[]): Photo[] | null {
+  const photos: Photo[] = [];
+  for (const { buffer } of files) {
+    if (buffer.subarray(0, 3).equals(JPEG_MAGIC)) {
+      photos.push({ buffer, extension: "jpg" });
+    } else if (buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+      photos.push({ buffer, extension: "png" });
+    } else {
+      return null;
+    }
+  }
+  return photos;
 }
