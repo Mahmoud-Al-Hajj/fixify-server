@@ -108,7 +108,8 @@ const SPECIFIC_CODES: Record<
   },
   [ERROR_CODE.SESSION_HAS_NO_TEXT]: {
     status: statusOf(ValidationError),
-    meaning: "The session needs at least one customer message with text.",
+    meaning:
+      "The session needs at least one customer message with text or a voice note (the code keeps its name for installed clients).",
   },
   [ERROR_CODE.SLOT_HELD]: {
     status: statusOf(ConflictError),

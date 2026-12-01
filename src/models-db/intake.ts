@@ -282,18 +282,20 @@ export async function findIntakeAudioPath(
   return rows[0]?.audio_path ?? null;
 }
 
-// Whether the customer has written at least one message with text (the edge
-// trims bodies and rejects blank ones). Served by fk_im_session.
-export async function sessionHasCustomerText(
+// Whether the customer has described the problem in at least one message,
+// in text or in a voice note (the edge trims bodies and rejects blank ones).
+// Served by fk_im_session.
+export async function sessionHasCustomerDescription(
   sessionId: string
 ): Promise<boolean> {
-  const [rows] = await pool.query<Array<RowDataPacket & { has_text: number }>>(
+  const [rows] = await pool.query<Array<RowDataPacket & { described: number }>>(
     `SELECT EXISTS (SELECT 1 FROM intake_messages
-                    WHERE session_id = ? AND sender = ? AND body IS NOT NULL)
-            AS has_text`,
+                    WHERE session_id = ? AND sender = ?
+                      AND (body IS NOT NULL OR audio_path IS NOT NULL))
+            AS described`,
     [sessionId, MESSAGE_SENDER.CUSTOMER]
   );
-  return Number(rows[0]?.has_text) === 1;
+  return Number(rows[0]?.described) === 1;
 }
 
 // Starts an analysis if the session is the customer's, not already pending,

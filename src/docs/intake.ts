@@ -263,7 +263,7 @@ export const intakePaths: Paths = {
       summary: "Ask the AI for a diagnosis",
       description: whoCanCall(
         "the session's customer",
-        `Starts the diagnosis in the background and answers 202 at once; poll GET /intake-sessions/{id} until aiStatus is done or failed. Needs a message with text (400 ${ERROR_CODE.SESSION_HAS_NO_TEXT}). A session gets a limited number of analyses (429 ${ERROR_CODE.ANALYSIS_CAP_REACHED}), and a customer a limited number per hour (429 ${ERROR_CODE.ANALYSIS_RATE_LIMITED}). A server without the AI configured answers 503 ${ERROR_CODE.AI_NOT_CONFIGURED}: choose a category and search instead.`
+        `Starts the diagnosis in the background and answers 202 at once; poll GET /intake-sessions/{id} until aiStatus is done or failed. Needs a message with text or a voice note (400 ${ERROR_CODE.SESSION_HAS_NO_TEXT}). A session gets a limited number of analyses (429 ${ERROR_CODE.ANALYSIS_CAP_REACHED}), and a customer a limited number per hour (429 ${ERROR_CODE.ANALYSIS_RATE_LIMITED}). A server without the AI configured answers 503 ${ERROR_CODE.AI_NOT_CONFIGURED}: choose a category and search instead.`
       ),
       security: BEARER_AUTH,
       parameters: parameters("path", sessionIdParamsSchema, {

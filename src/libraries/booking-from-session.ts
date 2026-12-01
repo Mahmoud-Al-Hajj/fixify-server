@@ -37,14 +37,33 @@ export function deriveBookingFields(
   };
 }
 
-// The customer's own words in order, a blank line between turns. null when
-// no turn has text.
+export interface DescriptionTurn {
+  body: string | null;
+  audioSeconds: number | null;
+}
+
+// The customer's turns in order, a blank line between them: a turn's text,
+// else "Voice note (0:42)" for a voice note (the provider plays it on the
+// issue card); a photo-only turn adds nothing. null when no turn has text or
+// a voice note.
 export function buildDescription(
-  customerBodies: readonly (string | null)[]
+  turns: readonly DescriptionTurn[]
 ): string | null {
-  const text = customerBodies
-    .map((body) => body?.trim())
-    .filter((body): body is string => Boolean(body))
+  const text = turns
+    .map(({ body, audioSeconds }) => {
+      const trimmed = body?.trim();
+      if (trimmed) return trimmed;
+      return audioSeconds === null
+        ? null
+        : `Voice note (${clock(audioSeconds)})`;
+    })
+    .filter((part): part is string => part !== null)
     .join("\n\n");
   return text ? text.slice(0, MAX_DESCRIPTION_CHARS) : null;
+}
+
+// 42 -> "0:42", 60 -> "1:00".
+function clock(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }

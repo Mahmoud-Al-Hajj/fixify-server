@@ -75,27 +75,54 @@ for (const aiStatus of [AI_STATUS.PENDING, AI_STATUS.FAILED, AI_STATUS.NONE]) {
   });
 }
 
+// Customer turns with text only (or none), no voice note.
+const texts = (...bodies: (string | null)[]) =>
+  bodies.map((body) => ({ body, audioSeconds: null }));
+
 test("description: turns joined in order with blank lines", () => {
   assert.equal(
-    buildDescription(["The sink leaks.", "It started yesterday."]),
+    buildDescription(texts("The sink leaks.", "It started yesterday.")),
     "The sink leaks.\n\nIt started yesterday."
   );
 });
 
 test("description: photo-only and blank turns are skipped, text trimmed", () => {
   assert.equal(
-    buildDescription([null, "  The sink leaks. ", "   ", "More water now."]),
+    buildDescription(
+      texts(null, "  The sink leaks. ", "   ", "More water now.")
+    ),
     "The sink leaks.\n\nMore water now."
   );
 });
 
-test("description: no text at all is null", () => {
-  assert.equal(buildDescription([null, " ", ""]), null);
+test("description: no text and no voice note at all is null", () => {
+  assert.equal(buildDescription(texts(null, " ", "")), null);
   assert.equal(buildDescription([]), null);
 });
 
+test("description: a voice-only turn reads as its length, in order", () => {
+  assert.equal(
+    buildDescription([
+      { body: null, audioSeconds: 42 },
+      { body: "It started yesterday.", audioSeconds: null },
+      { body: null, audioSeconds: 5 },
+      { body: "  ", audioSeconds: 60 },
+    ]),
+    "Voice note (0:42)\n\nIt started yesterday.\n\nVoice note (0:05)\n\nVoice note (1:00)"
+  );
+});
+
+test("description: a turn with text and a voice note keeps the text", () => {
+  assert.equal(
+    buildDescription([{ body: "The sink leaks.", audioSeconds: 12 }]),
+    "The sink leaks."
+  );
+});
+
 test("description: cut to 2,000 characters", () => {
-  const description = buildDescription(["a".repeat(1500), "b".repeat(1500)]);
+  const description = buildDescription(
+    texts("a".repeat(1500), "b".repeat(1500))
+  );
   assert.equal(description?.length, 2000);
   assert.equal(description?.slice(1498, 1504), "aa\n\nbb");
 });
