@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { withTransaction } from "../models-db/pool";
+import type { Pool, PoolConnection } from "mysql2/promise";
 import {
   insertRequest,
+  listJobsWithProvider,
   type Request,
   type InsertRequestInput,
 } from "../models-db/requests";
@@ -32,6 +34,7 @@ import { currentDiagnosis } from "./intake";
 import { buildDescription, deriveBookingFields } from "./booking-from-session";
 import { assertRequestTimeFree, lockBookingParties } from "./slot-reservation";
 import { rereadRequest } from "./request-access";
+import { pickReturnMatch, type ReturnMatch } from "./return-visit-rules";
 
 // Creating a request (POST /requests), in two shapes: from category search,
 // where the client sends the description, or from an intake session, where
@@ -40,10 +43,45 @@ import { rereadRequest } from "./request-access";
 // time is only checked against this customer's own bookings with any provider
 // and the provider's open visits (assertRequestTimeFree).
 
+// isReturnVisit: the customer says this booking is about their last job with
+// the provider; it is linked only if the match still holds under the locks.
 export type CreateRequestInput = Omit<
   InsertRequestInput,
-  "id" | "intakeSessionId"
->;
+  "id" | "intakeSessionId" | "returnOfRequestId"
+> & { isReturnVisit: boolean };
+
+// The completed job a booking with this provider in this category would
+// return to (return-visit-rules.ts), or null. GET /requests/return-match asks
+// it before booking; a booking asks it again on its transaction connection.
+export async function findReturnMatch(
+  customerId: string,
+  providerId: string,
+  categoryId: number,
+  db?: Pool | PoolConnection
+): Promise<ReturnMatch | null> {
+  const jobs = await listJobsWithProvider(customerId, providerId, db);
+  return pickReturnMatch(jobs, categoryId, beirutNow());
+}
+
+// Run after lockBookingParties: the customer lock serialises this customer's
+// bookings, so two return visits to one job cannot both link. No match (the
+// window passed, or a return visit is already open) books a normal request.
+async function linkReturnVisit(
+  conn: PoolConnection,
+  input: Pick<
+    CreateRequestInput,
+    "customerId" | "providerId" | "categoryId" | "isReturnVisit"
+  >
+): Promise<string | null> {
+  if (!input.isReturnVisit) return null;
+  const match = await findReturnMatch(
+    input.customerId,
+    input.providerId,
+    input.categoryId,
+    conn
+  );
+  return match?.requestId ?? null;
+}
 
 // The checks every booking runs before its transaction, whichever path it
 // came through.
@@ -87,10 +125,12 @@ export async function createRequest(
   input: CreateRequestInput
 ): Promise<Request> {
   await assertBookable(input);
+  const { isReturnVisit: _, ...fields } = input;
   const id = randomUUID();
 
   await withTransaction(async (conn) => {
     await lockBookingParties(conn, input.customerId, input.providerId);
+    const returnOfRequestId = await linkReturnVisit(conn, input);
     await assertRequestTimeFree(conn, {
       customerId: input.customerId,
       providerId: input.providerId,
@@ -98,13 +138,18 @@ export async function createRequest(
       estimatedDurationMinutes: input.estimatedDurationMinutes,
       excludeRequestId: null,
     });
-    await insertRequest(conn, { id, ...input, intakeSessionId: null });
+    await insertRequest(conn, {
+      id,
+      ...fields,
+      intakeSessionId: null,
+      returnOfRequestId,
+    });
     await insertJobEvent(conn, {
       id: randomUUID(),
       requestId: id,
       actorUserId: input.customerId,
       eventType: JOB_EVENT_TYPE.REQUEST_CREATED,
-      payload: null,
+      payload: returnOfRequestId === null ? null : { returnOfRequestId },
     });
   });
 
@@ -122,6 +167,7 @@ export type BookFromSessionInput = Pick<
   | "addressDetails"
   | "requestedStart"
   | "isUrgent"
+  | "isReturnVisit"
 > & { intakeSessionId: string };
 
 // docs/ai-plan.md §13.3. The session lock is the transaction's first read, so
@@ -131,6 +177,7 @@ export async function createRequestFromSession(
   input: BookFromSessionInput
 ): Promise<Request> {
   await assertBookable(input);
+  const { isReturnVisit: _, ...fields } = input;
   const categoryName = await findCategoryName(input.categoryId);
   if (categoryName === null) {
     throw new Error("A category the provider offers could not be read");
@@ -152,6 +199,7 @@ export async function createRequestFromSession(
         ERROR_CODE.SESSION_ALREADY_BOOKED
       );
     }
+    const returnOfRequestId = await linkReturnVisit(conn, input);
     const messages = await listIntakeMessages(input.intakeSessionId, conn);
     const description = buildDescription(
       messages
@@ -179,8 +227,9 @@ export async function createRequestFromSession(
       excludeRequestId: null,
     });
     await insertRequest(conn, {
-      ...input,
+      ...fields,
       id,
+      returnOfRequestId,
       serviceType: derived.serviceType,
       description,
       estimatedDurationMinutes: derived.estimatedDurationMinutes,
@@ -208,6 +257,7 @@ export async function createRequestFromSession(
         aiStatusAtBooking: session.aiStatus,
         usedDiagnosis: derived.usedDiagnosis,
         partsSeeded: derived.parts.length,
+        ...(returnOfRequestId === null ? {} : { returnOfRequestId }),
       },
     });
   });

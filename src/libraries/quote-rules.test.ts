@@ -9,8 +9,14 @@ import {
   ConflictError,
   ERROR_CODE,
   InvalidTransitionError,
+  ValidationError,
 } from "../constants/errors";
-import { assertQuoteMove, quoteHoldWindow } from "./quote-rules";
+import {
+  assertQuoteMove,
+  assertQuotePrice,
+  isFree,
+  quoteHoldWindow,
+} from "./quote-rules";
 
 interface Case {
   from: PriceStatus;
@@ -163,4 +169,51 @@ test("a request nobody estimated holds 60 minutes", () => {
     ),
     { start: at(10), end: at(11) }
   );
+});
+
+// assertQuotePrice: [price, cap (null on a normal request), refusal code or
+// null when allowed]. A revised quote goes through the same check, so these
+// cover it too.
+const PRICES: Array<[string, string | null, string | null]> = [
+  ["45.00", null, null],
+  ["0.01", null, null],
+  ["0", null, "VALIDATION_FAILED"],
+  ["0.00", null, "VALIDATION_FAILED"],
+  ["0", "80.00", null],
+  ["0.00", "80.00", null],
+  ["79.99", "80.00", null],
+  ["79.9", "80.00", null],
+  ["80", "80.00", ERROR_CODE.RETURN_VISIT_PRICE],
+  ["80.00", "80.00", ERROR_CODE.RETURN_VISIT_PRICE],
+  ["80.01", "80.00", ERROR_CODE.RETURN_VISIT_PRICE],
+  ["1000", "80.00", ERROR_CODE.RETURN_VISIT_PRICE],
+  // A chain: the return visit was done for 30.00, so the next one is capped
+  // there, not at the first job's 80.00.
+  ["30.00", "30.00", ERROR_CODE.RETURN_VISIT_PRICE],
+  ["29.99", "30.00", null],
+  // A cap of 0.00 (a free return visit returned to again): only free.
+  ["0", "0.00", null],
+  ["0.01", "0.00", ERROR_CODE.RETURN_VISIT_PRICE],
+];
+
+for (const [price, cap, refused] of PRICES) {
+  test(`quote price ${price} with cap ${cap ?? "none"} is ${refused ?? "allowed"}`, () => {
+    if (refused === null) {
+      assert.doesNotThrow(() => assertQuotePrice(price, cap));
+    } else {
+      assert.throws(
+        () => assertQuotePrice(price, cap),
+        (err: unknown) =>
+          err instanceof ValidationError &&
+          err.code === refused &&
+          (cap === null ? err.details === null : err.details?.cap === cap)
+      );
+    }
+  });
+}
+
+test("a free job is one priced 0.00, which mark-paid refuses", () => {
+  assert.equal(isFree("0.00"), true);
+  assert.equal(isFree("0.01"), false);
+  assert.equal(isFree("25.00"), false);
 });

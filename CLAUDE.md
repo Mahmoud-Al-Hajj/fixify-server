@@ -176,6 +176,48 @@ Six statuses: `pending`, `scheduled`, `in_progress`, `completed`, `rejected`, `c
 The intake session is not part of this lifecycle — a request starts at `pending` when it
 is created.
 
+**Cancelling.** Every cancel carries a reason from the caller's role
+(`CANCEL_REASONS_BY_ROLE`, `constants/cancel-reason.ts`): the customer `changed_plans`,
+`found_someone_else`, `provider_no_show`, `other`; the provider `cannot_make_it`,
+`customer_no_show`, `job_not_suitable`, `other`. A note (trimmed, at most 300) is required
+with `other`. No column: the reason lives in the `request_cancelled` payload
+`{ from, reason, note?, late? }`, all four public.
+
+**The cancel window.** A `scheduled` job cannot be cancelled from `CANCEL_CUTOFF_HOURS` (3)
+before its earliest open visit starts until that visit's `scheduled_end` (closed exactly at
+the cutoff): 409 `CANCEL_WINDOW_CLOSED`, `details: { closesAt, reopensAt }`. Reason `other`
+with a note still cancels, as a late cancel (`late: true`). Before the window, and after a
+missed visit's end, the cancel is free; `pending` and `in_progress` jobs have no window. The
+rule is pure (`libraries/cancel-rules.ts`, `now` passed in) and runs inside the cancel
+transaction after `lockRequestForUpdate`, on the open visits read there, so a racing
+reschedule accept (which locks the request row first) cannot slip past it. Inside the same
+window no new time may be proposed for that visit (below). `GET /requests` and
+`GET /requests/:id` carry `cancelWindow: { closesAt, reopensAt } | null` (`cancelWindowView`),
+so the client compares times and keeps no 3-hour constant of its own.
+
+**Return visits.** A booking may return to the customer's last job with the same
+provider in the same category, to have it put right: the most recently completed one,
+completed less than `RETURN_VISIT_WINDOW_HOURS` (24) ago, with no return visit to it
+`pending`, `scheduled` or `in_progress` (no fallback to an older job). The rule is pure
+(`pickReturnMatch`, `libraries/return-visit-rules.ts`). `GET /requests/return-match` asks it
+before booking; `POST /requests` with `isReturnVisit: true` asks it again after
+`lockBookingParties` and, on a match, sets `requests.return_of_request_id` (migration 013,
+permanent); no match books a normal request without an error. The link shows as
+`returnOfRequestId` on every request, `returnOf { requestId, price, completedAt }` on the
+reads, and `returnOfRequestId` in the `request_created` payload (no separate event). A
+return visit is not a follow-up visit (`POST /requests/:id/visits`): it is a new request.
+
+A return visit is quoted free (`0`) or strictly below its original's final `price`, first
+quote and revision alike (`assertQuotePrice`, `libraries/quote-rules.ts`, integer cents from
+the digits, never a float): 400 `RETURN_VISIT_PRICE`, `details: { cap }` otherwise. The cap
+holds after the 24 hours (the link is permanent), and a chain only gets stricter: a cap of
+`0.00` allows only `0`. A normal request is refused at `0` (400 `VALIDATION_FAILED`, checked
+in the service, not the schema). A completed job priced `0.00` cannot be marked paid (409).
+Turning down a return visit needs a reason (`REJECT_REASON`,
+`constants/reject-reason.ts`: `not_related_to_my_work`, `cannot_come`, `other` with a note
+of at most 300); a normal request takes no reason (400). The `request_rejected` payload is
+`{ reason, note? }`, both public.
+
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
 (`libraries/requests.ts`), run from `server.ts` on start and then every 15 minutes. It is
@@ -197,7 +239,8 @@ and `price_status` is `proposed`. Accepting copies `revised_price` into `price` 
 it; declining just clears it. Both return `price_status` to `accepted`. A job cannot be
 completed while a revision is waiting (the completing UPDATE checks it). Cancelling
 withdraws a waiting revision first; the agreed price stays. `chk_req_revision` (migration
-005) allows `revised_price` only while `proposed` on an `in_progress` job. The agreed price
+005) allows `revised_price` only while `proposed` on an `in_progress` job. On a return
+visit the revision has the same cap as the first quote. The agreed price
 is always `requests.price`: never derive or restore a price from `job_events`, which are
 an audit trail only.
 
@@ -225,6 +268,9 @@ A reschedule updates the visit row in place (`proposed_start` / `proposed_by`, t
 confirmed by the other party). There is no `rescheduled` status — the history lives in
 `job_events`. Either party proposes a new start for a `scheduled` visit while the job is
 `scheduled` or `in_progress`; the other accepts or declines; the proposer can withdraw.
+On a `scheduled` job, a propose inside the visit's cancel window (from 3 hours before its
+start until its end) is a 409 `CANCEL_WINDOW_CLOSED`; answering an earlier proposal stays
+allowed, and a job `in_progress` has no window.
 One open proposal per visit (`chk_visits_proposal`, migration 006, which also limits it
 to `scheduled` visits; starting or cancelling a visit clears it). A customer's time must
 fit the provider's working hours (`fitsWorkingHours`); the provider's need not. Accepting
@@ -486,6 +532,8 @@ options laid out.
   keeps working in between.
 - Migration 012 (`requests.latitude`, `longitude`, `address_details`) must be applied
   before deploying the code that reads it, or every request read fails.
+- Migration 013 (`requests.return_of_request_id`) must be applied before deploying the
+  code that reads it, or every request read fails.
 
 
 ### Operations that require a transaction

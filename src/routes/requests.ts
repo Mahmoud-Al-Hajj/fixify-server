@@ -3,11 +3,14 @@ import { authenticate } from "../middlewares/authenticate";
 import { validateBody, validate } from "../middlewares/validate";
 import { uploadPhotos } from "../middlewares/upload";
 import {
+  cancelRequestSchema,
   createRequestSchema,
   createReviewSchema,
   saveRequestItemsSchema,
   listRequestsQuerySchema,
+  returnMatchQuerySchema,
   proposeQuoteSchema,
+  rejectRequestSchema,
   requestIdParamsSchema,
   visitIdParamsSchema,
   proposeRescheduleSchema,
@@ -19,6 +22,7 @@ import {
 import {
   createRequestHandler,
   listRequestsHandler,
+  getReturnMatchHandler,
   getRequestHandler,
   getIssueCardHandler,
   getRequestTimelineHandler,
@@ -57,6 +61,12 @@ requestsRouter.get(
   validate("query", listRequestsQuerySchema),
   listRequestsHandler
 );
+// Before "/:id", whose uuid check would answer it with a 400.
+requestsRouter.get(
+  "/return-match",
+  validate("query", returnMatchQuerySchema),
+  getReturnMatchHandler
+);
 requestsRouter.get(
   "/:id",
   validate("params", requestIdParamsSchema),
@@ -75,11 +85,13 @@ requestsRouter.get(
 requestsRouter.post(
   "/:id/reject",
   validate("params", requestIdParamsSchema),
+  validateBody(rejectRequestSchema),
   rejectRequestHandler
 );
 requestsRouter.post(
   "/:id/cancel",
   validate("params", requestIdParamsSchema),
+  validateBody(cancelRequestSchema),
   cancelRequestHandler
 );
 requestsRouter.post(

@@ -20,13 +20,16 @@ import { toMessageView } from "./intake";
 import type {
   AddFollowUpVisitBody,
   AddRequestPhotosBody,
+  CancelRequestBody,
   ChangeRequestedStartBody,
   CreateRequestBody,
   CreateReviewBody,
   ListRequestsQuery,
   ProposeQuoteBody,
   ProposeRescheduleBody,
+  RejectRequestBody,
   RequestIdParams,
+  ReturnMatchQuery,
   RequestPhotoParams,
   SaveRequestItemsBody,
   VisitIdParams,
@@ -102,11 +105,26 @@ export async function listRequestsHandler(
   } else {
     items = await requestReadsService.listRequestsForProvider(user.id);
   }
-  const requests = items.map(({ request, nextVisit }) => ({
+  const requests = items.map(({ request, nextVisit, cancelWindow }) => ({
     ...request,
     nextVisit: nextVisit === null ? null : toVisitView(nextVisit, request),
+    cancelWindow,
   }));
   res.status(200).json({ requests });
+}
+
+export async function getReturnMatchHandler(
+  req: Request,
+  res: Response<unknown, QueryLocals<ReturnMatchQuery>>
+): Promise<void> {
+  const customer = requireUser(req);
+  const { providerId, categoryId } = res.locals.query;
+  const match = await requestBookingService.findReturnMatch(
+    customer.id,
+    providerId,
+    categoryId
+  );
+  res.status(200).json({ match });
 }
 
 export async function rejectRequestHandler(
@@ -114,9 +132,11 @@ export async function rejectRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
+  const body = req.body as RejectRequestBody;
   const request = await requestsService.rejectRequest(
     res.locals.params.id,
-    user.id
+    user.id,
+    body === undefined ? null : { reason: body.reason, note: body.note ?? null }
   );
   res.status(200).json({ request });
 }
@@ -126,9 +146,12 @@ export async function cancelRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
+  const { reason, note } = req.body as CancelRequestBody;
   const request = await requestsService.cancelRequest(
     res.locals.params.id,
-    user.id
+    user.id,
+    reason,
+    note ?? null
   );
   res.status(200).json({ request });
 }
@@ -227,13 +250,15 @@ export async function getRequestHandler(
   res: Response<unknown, ParamsLocals<RequestIdParams>>
 ): Promise<void> {
   const user = requireUser(req);
-  const { revisionReason, items, ...details } =
+  const { revisionReason, items, cancelWindow, ...details } =
     await requestReadsService.getRequestDetailsForActor(
       res.locals.params.id,
       user.id
     );
   const view = toRequestDetailsView(details);
-  res.status(200).json({ request: { ...view.request, revisionReason, items } });
+  res.status(200).json({
+    request: { ...view.request, revisionReason, items, cancelWindow },
+  });
 }
 
 export async function proposeRescheduleHandler(

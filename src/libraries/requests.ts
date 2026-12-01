@@ -18,6 +18,7 @@ import {
   findVisitsForRequest,
   updateVisitStatus,
   cancelOpenVisitsForRequest,
+  findOpenVisitsForRequest,
   type Visit,
 } from "../models-db/visits";
 import { insertJobEvent } from "../models-db/job-events";
@@ -50,6 +51,11 @@ import {
   ConflictError,
 } from "../constants/errors";
 import { assertRequestTransition } from "./request-state-machine";
+import { assertCancelAllowed, assertCancelReasonForRole } from "./cancel-rules";
+import type { CancelReason } from "../constants/cancel-reason";
+import type { RejectReason } from "../constants/reject-reason";
+import { isFree } from "./quote-rules";
+import { assertRejectReasonFits } from "./return-visit-rules";
 import { fitsWorkingHours } from "./slot-rules";
 import { assertStartNotTooEarly } from "./visit-rules";
 import { assertRequestTimeFree, lockBookingParties } from "./slot-reservation";
@@ -67,13 +73,17 @@ import {
 // requested start of a pending one. Creation is request-booking.ts, quotes
 // are quotes.ts, reschedules and follow-up visits are visits.ts.
 
+type EventPayload = Readonly<Record<string, string | boolean>>;
+
 interface TransitionSideEffects {
-  eventPayload: Readonly<Record<string, string>> | null;
+  eventPayload: EventPayload | null;
   // Runs inside the transaction before the conditional request update, for a
-  // change without which the new status would violate a CHECK. Its UPDATE of
-  // the request row by primary key locks the row from then on, even when it
-  // changes nothing (REPEATABLE READ).
-  beforeStatusUpdate?: (conn: PoolConnection) => Promise<void>;
+  // change without which the new status would violate a CHECK, or a check
+  // that must run under the request row lock. Its UPDATE of the request row
+  // by primary key locks the row from then on, even when it changes nothing
+  // (REPEATABLE READ). What it returns is added to the event payload: a fact
+  // only known under the lock (a late cancel).
+  beforeStatusUpdate?: (conn: PoolConnection) => Promise<EventPayload | void>;
   // Runs inside the transaction after the conditional request update, so the
   // request row is already locked when visits are touched. Every transition
   // takes that lock first, which is what serialises e.g. a start racing a
@@ -91,7 +101,10 @@ interface TransitionInput {
   // Runs after the request transition is validated and before the
   // transaction opens, so a visit-state problem is reported without writing
   // anything. Omitted when the action touches no visits and has no payload.
-  prepare?: (request: Request) => Promise<TransitionSideEffects>;
+  prepare?: (
+    request: Request,
+    actorRole: RequestActorRole
+  ) => Promise<TransitionSideEffects>;
 }
 
 type TransitionChange = Pick<
@@ -109,9 +122,9 @@ async function commitTransition(
   sideEffects: TransitionSideEffects
 ): Promise<void> {
   await withTransaction(async (conn) => {
-    if (sideEffects.beforeStatusUpdate) {
-      await sideEffects.beforeStatusUpdate(conn);
-    }
+    const lockedFields = sideEffects.beforeStatusUpdate
+      ? await sideEffects.beforeStatusUpdate(conn)
+      : undefined;
     const updated = await updateRequestStatus(conn, {
       id: request.id,
       fromStatus: request.status,
@@ -131,7 +144,9 @@ async function commitTransition(
       requestId: request.id,
       actorUserId,
       eventType: change.eventType,
-      payload: sideEffects.eventPayload,
+      payload: lockedFields
+        ? { ...sideEffects.eventPayload, ...lockedFields }
+        : sideEffects.eventPayload,
     });
   });
 }
@@ -143,7 +158,7 @@ async function transitionRequest(input: TransitionInput): Promise<Request> {
   );
   assertRequestTransition(request.status, input.targetStatus, actorRole);
   const sideEffects: TransitionSideEffects = input.prepare
-    ? await input.prepare(request)
+    ? await input.prepare(request, actorRole)
     : { eventPayload: null };
 
   await commitTransition(request, input.actorUserId, input, sideEffects);
@@ -165,9 +180,13 @@ function cancelSideEffects(
   };
 }
 
+// The provider turns a pending request down. A return visit needs a reason
+// (note required with other, by the route schema); a normal request takes
+// none.
 export async function rejectRequest(
   requestId: string,
-  actorUserId: string
+  actorUserId: string,
+  reason: { reason: RejectReason; note: string | null } | null
 ): Promise<Request> {
   return transitionRequest({
     requestId,
@@ -176,12 +195,34 @@ export async function rejectRequest(
     eventType: JOB_EVENT_TYPE.REQUEST_REJECTED,
     markResponded: true,
     markCompleted: false,
+    prepare: async (request) => {
+      assertRejectReasonFits(
+        request.returnOfRequestId !== null,
+        reason !== null
+      );
+      return {
+        eventPayload:
+          reason === null
+            ? null
+            : {
+                reason: reason.reason,
+                ...(reason.note === null ? {} : { note: reason.note }),
+              },
+      };
+    },
   });
 }
 
+// A party cancels, with a reason from their role's list (note required with
+// other, by the route schema). A scheduled job's cancel window is checked
+// under the request row lock against the open visits as they are then: a
+// reschedule accept takes the same lock first, so it cannot move the visit
+// between the check and the cancel.
 export async function cancelRequest(
   requestId: string,
-  actorUserId: string
+  actorUserId: string,
+  reason: CancelReason,
+  note: string | null
 ): Promise<Request> {
   return transitionRequest({
     requestId,
@@ -190,8 +231,38 @@ export async function cancelRequest(
     eventType: JOB_EVENT_TYPE.REQUEST_CANCELLED,
     markResponded: false,
     markCompleted: false,
-    prepare: async (request) =>
-      cancelSideEffects(request, { from: request.status }),
+    prepare: async (request, actorRole) => {
+      assertCancelReasonForRole(actorRole, reason);
+      const cancel = cancelSideEffects(request, {
+        from: request.status,
+        reason,
+        ...(note === null ? {} : { note }),
+      });
+      return {
+        ...cancel,
+        beforeStatusUpdate: async (conn) => {
+          const status = await lockRequestForUpdate(conn, request.id);
+          if (status !== request.status) {
+            throw new ConflictError(CHANGED_CONCURRENTLY_MESSAGE);
+          }
+          const next = (await findOpenVisitsForRequest(conn, request.id))[0];
+          const { late } = assertCancelAllowed({
+            status: request.status,
+            visit:
+              next === undefined
+                ? null
+                : {
+                    start: wallClockToDate(next.scheduledStart),
+                    end: wallClockToDate(next.scheduledEnd),
+                  },
+            reason,
+            now: beirutNow(),
+          });
+          await cancel.beforeStatusUpdate?.(conn);
+          return late ? { late: true } : undefined;
+        },
+      };
+    },
   });
 }
 
@@ -426,6 +497,9 @@ export async function markRequestPaid(
   const price = request.price;
   if (price === null) {
     throw new Error("A completed request has no price");
+  }
+  if (isFree(price)) {
+    throw new ConflictError("A free job has nothing to pay");
   }
 
   await withTransaction(async (conn) => {

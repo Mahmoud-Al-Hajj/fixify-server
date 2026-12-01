@@ -29,6 +29,9 @@ import {
 } from "../src/constants/request-status";
 import { VISIT_STATUS } from "../src/constants/visit-status";
 import { ERROR_CODE } from "../src/constants/errors";
+import { CANCEL_REASON } from "../src/constants/cancel-reason";
+import { REJECT_REASON } from "../src/constants/reject-reason";
+import { beirutNow, formatWallClock } from "../src/models-db/format-datetime";
 import { JOB_EVENT_TYPE } from "../src/constants/job-event-type";
 
 const PORT = 3101;
@@ -1020,6 +1023,10 @@ async function overlapChecks(): Promise<void> {
     categories.find((c) => at(c, "name") === "Plumber"),
     "id"
   );
+  const otherTrade = at(
+    categories.find((c) => at(c, "name") === "Electrician"),
+    "id"
+  );
   const register = async (who: string, extra: Json) => {
     const email = `overlap-${run}-${who}@test.fixify`;
     const registered = await step(`overlap: register ${who}`, 201, () =>
@@ -1129,6 +1136,7 @@ async function overlapChecks(): Promise<void> {
   ];
   const held: Array<[string, unknown]> = [["error.code", ERROR_CODE.SLOT_HELD]];
   const conflict: Array<[string, unknown]> = [["error.code", "CONFLICT"]];
+  const changedPlans = { reason: CANCEL_REASON.CHANGED_PLANS };
 
   // 1. The same time twice, then with another provider.
   let day = nextDay();
@@ -1190,7 +1198,7 @@ async function overlapChecks(): Promise<void> {
   day = nextDay();
   const pending = await booked(alice, day, "10:00");
   await step("cancel the pending request", 200, () =>
-    post(alice, `/requests/${pending}/cancel`)
+    post(alice, `/requests/${pending}/cancel`, changedPlans)
   );
   await booked(alice, day, "10:00");
   day = nextDay();
@@ -1209,7 +1217,7 @@ async function overlapChecks(): Promise<void> {
     own(scheduled)
   );
   await step("cancel the scheduled request", 200, () =>
-    post(alice, `/requests/${scheduled}/cancel`)
+    post(alice, `/requests/${scheduled}/cancel`, changedPlans)
   );
   await booked(bob, day, "10:30");
 
@@ -1397,7 +1405,9 @@ async function overlapChecks(): Promise<void> {
     ]
   );
   // 17. Cancelling the quoted request frees the time.
-  await step("C cancels", 200, () => post(carol, `/requests/${c}/cancel`));
+  await step("C cancels", 200, () =>
+    post(carol, `/requests/${c}/cancel`, changedPlans)
+  );
   await booked(bob, day, "10:30");
 
   // 18. A visit cannot be rescheduled onto a quoted time.
@@ -1583,6 +1593,319 @@ async function overlapChecks(): Promise<void> {
     [["request.visits.0.scheduledStart", `${day}T12:00:00.000`]]
   );
 
+  // 23. The cancel window: from 3 hours before a scheduled visit until its
+  // end, only reason other with a note cancels, as a late cancel. The
+  // provider moves the visit to an hour from now (a provider's time need not
+  // fit working hours).
+  day = nextDay();
+  const soonJob = await booked(alice, day, "10:00");
+  await accepted(soonJob, alice);
+  const soonVisit = text(
+    list(
+      await step("visit of the window job", 200, () =>
+        api("GET", `/requests/${soonJob}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const soonStart = new Date(beirutNow().getTime() + 3_600_000);
+  const soon = formatWallClock(soonStart);
+  const soonResched = `/requests/${soonJob}/visits/${soonVisit}/reschedule`;
+  await step("provider proposes a start in an hour", 200, () =>
+    post(provider.token, soonResched, { start: soon })
+  );
+  await step(
+    "customer accepts it",
+    200,
+    () => post(alice, `${soonResched}/accept`),
+    [["request.visits.0.scheduledStart", soon]]
+  );
+  const soonWindow: Array<[string, unknown]> = [
+    [
+      "closesAt",
+      formatWallClock(new Date(soonStart.getTime() - 3 * 3_600_000)),
+    ],
+    ["reopensAt", formatWallClock(new Date(soonStart.getTime() + 3_600_000))],
+  ];
+  await step(
+    "its details show the cancel window",
+    200,
+    () => api("GET", `/requests/${soonJob}`, alice),
+    soonWindow.map(([key, value]) => [`request.cancelWindow.${key}`, value])
+  );
+  await step(
+    "refused: the customer proposes a new time inside the window",
+    409,
+    () => post(alice, soonResched, { start: `${day}T12:00:00.000` }),
+    [
+      ["error.code", ERROR_CODE.CANCEL_WINDOW_CLOSED],
+      ...soonWindow.map(([key, value]): [string, unknown] => [
+        `error.details.${key}`,
+        value,
+      ]),
+    ]
+  );
+  const soonCancel = `/requests/${soonJob}/cancel`;
+  await step(
+    "refused: cancel without a reason",
+    400,
+    () => post(alice, soonCancel),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "refused: the provider gives a customer's reason",
+    400,
+    () => post(provider.token, soonCancel, changedPlans),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "refused: cancel inside the window",
+    409,
+    () => post(alice, soonCancel, changedPlans),
+    [
+      ["error.code", ERROR_CODE.CANCEL_WINDOW_CLOSED],
+      ...soonWindow.map(([key, value]): [string, unknown] => [
+        `error.details.${key}`,
+        value,
+      ]),
+    ]
+  );
+  const lateNote = "A family emergency; I have to travel today.";
+  await step(
+    "a late cancel with other and a note",
+    200,
+    () =>
+      post(alice, soonCancel, { reason: CANCEL_REASON.OTHER, note: lateNote }),
+    [["request.status", REQUEST_STATUS.CANCELLED]]
+  );
+  const lateEvent = await lastEvent("its timeline", soonJob, alice);
+  for (const [key, value] of [
+    ["type", JOB_EVENT_TYPE.REQUEST_CANCELLED],
+    ["actor", REQUEST_ACTOR_ROLE.CUSTOMER],
+    ["details.from", REQUEST_STATUS.SCHEDULED],
+    ["details.reason", CANCEL_REASON.OTHER],
+    ["details.note", lateNote],
+    ["details.late", true],
+  ] as const) {
+    if (at(lateEvent, key) !== value) {
+      throw new SmokeFailure(
+        `late cancel event ${key}: ${JSON.stringify(lateEvent)}`
+      );
+    }
+  }
+
+  // 24. A return visit within 24 hours of a completed job. The job is moved
+  // to an hour from now so the provider may start and complete it today.
+  day = nextDay();
+  const original = await booked(alice, day, "10:00");
+  await accepted(original, alice);
+  const originalVisit = text(
+    list(
+      await step("visit of the job to return to", 200, () =>
+        api("GET", `/requests/${original}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const originalResched = `/requests/${original}/visits/${originalVisit}/reschedule`;
+  await step("provider moves it to an hour from now", 200, () =>
+    post(provider.token, originalResched, {
+      start: formatWallClock(new Date(beirutNow().getTime() + 3_600_000)),
+    })
+  );
+  await step("customer accepts", 200, () =>
+    post(alice, `${originalResched}/accept`)
+  );
+  await step("provider starts it", 200, () =>
+    post(provider.token, `/requests/${original}/start`)
+  );
+  await step("provider completes it", 200, () =>
+    post(provider.token, `/requests/${original}/complete`)
+  );
+  const returnMatch = (trade: unknown) =>
+    api(
+      "GET",
+      `/requests/return-match?providerId=${provider.id}&categoryId=${String(trade)}`,
+      alice
+    );
+  await step(
+    "return match: the completed job",
+    200,
+    () => returnMatch(categoryId),
+    [
+      ["match.requestId", original],
+      ["match.price", "25.00"],
+    ]
+  );
+  await step(
+    "return match: another trade has none",
+    200,
+    () => returnMatch(otherTrade),
+    [["match", null]]
+  );
+  day = nextDay();
+  const bookReturn = (time: string, isReturnVisit: boolean) =>
+    api("POST", "/requests", alice, {
+      providerId: provider.id,
+      categoryId,
+      addressText: "Hamra, return visit test",
+      requestedStart: `${day}T${time}:00.000`,
+      description: "The leak is back",
+      estimatedDurationMinutes: 60,
+      isReturnVisit,
+    });
+  const returnVisit = text(
+    await step(
+      "book it as a return visit",
+      201,
+      () => bookReturn("10:00", true),
+      [["request.returnOfRequestId", original]]
+    ),
+    "request.id"
+  );
+  await step(
+    "its details carry returnOf",
+    200,
+    () => api("GET", `/requests/${returnVisit}`, provider.token),
+    [
+      ["request.returnOf.requestId", original],
+      ["request.returnOf.price", "25.00"],
+    ]
+  );
+  const created = list(
+    await step("its timeline", 200, () =>
+      api("GET", `/requests/${returnVisit}/timeline`, provider.token)
+    ),
+    "timeline"
+  )[0];
+  if (
+    at(created, "type") !== JOB_EVENT_TYPE.REQUEST_CREATED ||
+    at(created, "details.returnOfRequestId") !== original
+  ) {
+    throw new SmokeFailure(
+      `request_created is wrong: ${JSON.stringify(created)}`
+    );
+  }
+  await step(
+    "a second return visit while the first is open is normal",
+    201,
+    () => bookReturn("13:00", true),
+    [["request.returnOfRequestId", null]]
+  );
+  const normal = text(
+    await step(
+      "isReturnVisit false books a normal request",
+      201,
+      () => bookReturn("16:00", false),
+      [["request.returnOfRequestId", null]]
+    ),
+    "request.id"
+  );
+
+  // 25. A return visit is quoted 0 or below the original's price; a free job
+  // is never marked paid; turning one down needs a reason.
+  const quoteAt = (id: string, price: string) =>
+    post(provider.token, `/requests/${id}/quote`, { price });
+  await step(
+    "refused: a return visit quoted above the original",
+    400,
+    () => quoteAt(returnVisit, "30.00"),
+    [
+      ["error.code", ERROR_CODE.RETURN_VISIT_PRICE],
+      ["error.details.cap", "25.00"],
+    ]
+  );
+  await step(
+    "the return visit quoted free",
+    200,
+    () => quoteAt(returnVisit, "0"),
+    [["request.price", "0.00"]]
+  );
+  await step("customer accepts the free quote", 200, () =>
+    post(alice, `/requests/${returnVisit}/quote/accept`)
+  );
+  const returnVisitId = text(
+    list(
+      await step("visit of the return visit", 200, () =>
+        api("GET", `/requests/${returnVisit}`, alice)
+      ),
+      "request.visits"
+    )[0],
+    "id"
+  );
+  const returnResched = `/requests/${returnVisit}/visits/${returnVisitId}/reschedule`;
+  await step("provider moves it to an hour from now", 200, () =>
+    post(provider.token, returnResched, {
+      start: formatWallClock(new Date(beirutNow().getTime() + 3_600_000)),
+    })
+  );
+  await step("customer accepts", 200, () =>
+    post(alice, `${returnResched}/accept`)
+  );
+  await step("provider starts the return visit", 200, () =>
+    post(provider.token, `/requests/${returnVisit}/start`)
+  );
+  await step("provider completes the return visit", 200, () =>
+    post(provider.token, `/requests/${returnVisit}/complete`)
+  );
+  await step(
+    "refused: marking a free job paid",
+    409,
+    () => post(provider.token, `/requests/${returnVisit}/mark-paid`),
+    [["error.code", "CONFLICT"]]
+  );
+  // A return to the free return visit: capped at 0.00, so only free.
+  const chained = text(
+    await step(
+      "book a return to the return visit",
+      201,
+      () => bookReturn("18:00", true),
+      [["request.returnOfRequestId", returnVisit]]
+    ),
+    "request.id"
+  );
+  await step(
+    "refused: a chained return visit quoted 0.01",
+    400,
+    () => quoteAt(chained, "0.01"),
+    [["error.details.cap", "0.00"]]
+  );
+  await step(
+    "refused: turning down a return visit with no reason",
+    400,
+    () => post(provider.token, `/requests/${chained}/reject`),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+  await step(
+    "turning it down with cannot_come",
+    200,
+    () =>
+      post(provider.token, `/requests/${chained}/reject`, {
+        reason: REJECT_REASON.CANNOT_COME,
+      }),
+    [["request.status", REQUEST_STATUS.REJECTED]]
+  );
+  const rejected = await lastEvent("its timeline", chained, alice);
+  if (
+    at(rejected, "type") !== JOB_EVENT_TYPE.REQUEST_REJECTED ||
+    at(rejected, "details.reason") !== REJECT_REASON.CANNOT_COME
+  ) {
+    throw new SmokeFailure(
+      `request_rejected is wrong: ${JSON.stringify(rejected)}`
+    );
+  }
+  await step(
+    "refused: a reason on a normal request",
+    400,
+    () =>
+      post(provider.token, `/requests/${normal}/reject`, {
+        reason: REJECT_REASON.CANNOT_COME,
+      }),
+    [["error.code", "VALIDATION_FAILED"]]
+  );
+
   // 10. Two quotes on overlapping times at once: one wins.
   day = nextDay();
   const r1 = await booked(alice, day, "10:00");
@@ -1724,7 +2047,9 @@ async function slotMarkChecks(): Promise<void> {
   await allNull("marks: P's own slots", p.token);
   // C3: cancelled, the mark goes.
   await step("marks: customer 1 cancels", 200, () =>
-    api("POST", `/requests/${pending}/cancel`, c1.token)
+    api("POST", `/requests/${pending}/cancel`, c1.token, {
+      reason: CANCEL_REASON.CHANGED_PLANS,
+    })
   );
   await allNull("marks: P's slots as customer 1 after the cancel", c1.token);
   // C4: a booked visit marks it too.

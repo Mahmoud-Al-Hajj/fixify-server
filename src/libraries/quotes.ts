@@ -6,6 +6,7 @@ import {
   updateRevisedQuote,
   findAutoRejectCandidates,
   rejectIfUnquoted,
+  findRequestById,
   type Request,
 } from "../models-db/requests";
 import { lockProviderForUpdate } from "../models-db/providers";
@@ -30,7 +31,11 @@ import {
   ERROR_CODE,
 } from "../constants/errors";
 import { assertRequestTransition } from "./request-state-machine";
-import { assertQuoteMove, quoteHoldWindow } from "./quote-rules";
+import {
+  assertQuoteMove,
+  assertQuotePrice,
+  quoteHoldWindow,
+} from "./quote-rules";
 import {
   assertProviderTimeFree,
   reserveSlot,
@@ -173,6 +178,18 @@ function pendingRevision(request: Request): string {
   return request.revisedPrice;
 }
 
+// A return visit's cap: its original job's final price, which never changes
+// once that job is completed, so it is read without a lock. The link is
+// permanent, so the cap applies whenever the return visit is quoted.
+async function returnVisitCap(request: Request): Promise<string | null> {
+  if (request.returnOfRequestId === null) return null;
+  const original = await findRequestById(request.returnOfRequestId);
+  if (original === null || original.price === null) {
+    throw new Error("A return visit's original has no price");
+  }
+  return original.price;
+}
+
 export async function proposeQuote(
   requestId: string,
   actorUserId: string,
@@ -193,6 +210,7 @@ export async function proposeQuote(
         : "A reason is only given for a revised quote"
     );
   }
+  assertQuotePrice(price, await returnVisitCap(request));
   // A revision holds no time: the job already has its visit.
   const hold = revising
     ? null

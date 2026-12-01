@@ -68,6 +68,22 @@ export async function findVisitsForRequest(
   return rows.map(mapRow);
 }
 
+// The request's open visits, earliest first, on the transaction's connection:
+// read after the request row is locked, so a reschedule that commits while
+// the lock is awaited is seen. Served by fk_visits_request.
+export async function findOpenVisitsForRequest(
+  conn: PoolConnection,
+  requestId: string
+): Promise<Visit[]> {
+  const [rows] = await conn.query<VisitRow[]>(
+    `SELECT ${VISIT_COLUMNS}
+     FROM visits WHERE request_id = ? AND status IN (?)
+     ORDER BY scheduled_start, id`,
+    [requestId, OPEN_VISIT_STATUSES]
+  );
+  return rows.map(mapRow);
+}
+
 // One query for a whole request list rather than one per request. Ordered so
 // the first row per request_id is that request's earliest open visit. Served
 // by the same fk_visits_request (request_id, provider_id) index.

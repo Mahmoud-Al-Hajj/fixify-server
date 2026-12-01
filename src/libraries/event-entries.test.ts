@@ -24,6 +24,17 @@ test("request_created never exposes its intake fields", () => {
   );
 });
 
+test("request_created shows only a return visit's original", () => {
+  assert.deepEqual(
+    publicDetails(JOB_EVENT_TYPE.REQUEST_CREATED, {
+      source: "intake",
+      intakeSessionId: "bbbbbbbb-0000-4000-8000-000000000001",
+      returnOfRequestId: "aaaaaaaa-0000-4000-8000-000000000001",
+    }),
+    { returnOfRequestId: "aaaaaaaa-0000-4000-8000-000000000001" }
+  );
+});
+
 test("a revised quote keeps revisedPrice and reason", () => {
   assert.deepEqual(
     publicDetails(JOB_EVENT_TYPE.QUOTE_PROPOSED, {

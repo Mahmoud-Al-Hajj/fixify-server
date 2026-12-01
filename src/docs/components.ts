@@ -121,6 +121,16 @@ const SPECIFIC_CODES: Record<
     meaning:
       "Accepting a quote: the request's requested start has passed. Change the requested start, then accept again. A slot taken at accept stays CONFLICT.",
   },
+  [ERROR_CODE.CANCEL_WINDOW_CLOSED]: {
+    status: statusOf(ConflictError),
+    meaning:
+      "Cancelling a scheduled job, or proposing a new time for its visit, from 3 hours before the visit starts until its scheduled end. A cancel with reason other and a note still goes ahead (a late cancel). error.details.closesAt and reopensAt bound the window.",
+  },
+  [ERROR_CODE.RETURN_VISIT_PRICE]: {
+    status: statusOf(ValidationError),
+    meaning:
+      "Quoting a return visit (first or revised quote): the price must be 0 or less than the original job's final price. error.details.cap is that price.",
+  },
   [ERROR_CODE.ANALYSIS_CAP_REACHED]: {
     status: statusOf(TooManyRequestsError),
     meaning: "The session has used all its analysis attempts.",
@@ -166,65 +176,6 @@ function codesByStatus(): Map<number, ErrorCodeDoc[]> {
 
 const errorResponseName = (status: number) => `Error${status}`;
 
-// error.details (error-handler.ts): only CUSTOMER_TIME_CONFLICT sets it.
-const customerConflictDetails = documented(
-  z.object({ requestId: z.uuid() }).optional(),
-  {
-    description:
-      "Only with CUSTOMER_TIME_CONFLICT: your own request at the overlapping time.",
-  }
-);
-
-// One response per error status, its code limited to the codes that status
-// carries anywhere in the API, each listed with what it means. Every error
-// body is { error: { code, message } } (error-handler.ts), plus details on
-// CUSTOMER_TIME_CONFLICT.
-const ERROR_RESPONSES: Record<string, Response> = Object.fromEntries(
-  [...codesByStatus()]
-    .sort(([a], [b]) => a - b)
-    .map(([status, docs]) => [
-      errorResponseName(status),
-      jsonResponse(
-        [
-          STATUS_CODES[status] ?? `HTTP ${status}`,
-          ...docs.map(({ code, meaning }) => `- \`${code}\`: ${meaning}`),
-        ].join("\n"),
-        z.object({
-          error: z.object({
-            code: z.enum(docs.map(({ code }) => code)),
-            message: documented(z.string(), {
-              description: "For people; the client acts on code.",
-            }),
-            ...(docs.some(
-              ({ code }) => code === ERROR_CODE.CUSTOMER_TIME_CONFLICT
-            )
-              ? { details: customerConflictDetails }
-              : {}),
-          }),
-        })
-      ),
-    ])
-);
-
-// An operation's error responses: the given statuses, plus 500, which any
-// route can return.
-export function errors(...statuses: number[]): Operation["responses"] {
-  return Object.fromEntries(
-    [...statuses, 500].map((status) => [
-      String(status),
-      { $ref: `#/components/responses/${errorResponseName(status)}` },
-    ])
-  );
-}
-
-// authenticate (middlewares/authenticate.ts): Authorization: Bearer <JWT>.
-export const BEARER_AUTH = [{ bearerAuth: [] }];
-
-// An operation description that starts with who may call it.
-export function whoCanCall(caller: string, details = ""): string {
-  return [`**Who can call:** ${caller}.`, details].filter(Boolean).join("\n\n");
-}
-
 // Every DATETIME column is DATETIME(3) (schema.sql) and formatMysqlDateTime
 // (models-db/format-datetime.ts) only swaps the space for a T, so every time
 // the API returns has exactly this shape.
@@ -249,6 +200,98 @@ export const decimal = z
       "A price as a decimal string with two decimals; never parse it into a float.",
     examples: ["45.00"],
   });
+
+// error.details (error-handler.ts), for the codes that set it.
+const DETAILS: Partial<
+  Record<
+    (typeof ERROR_CODE)[keyof typeof ERROR_CODE],
+    { shape: z.ZodRawShape; description: string }
+  >
+> = {
+  [ERROR_CODE.CUSTOMER_TIME_CONFLICT]: {
+    shape: { requestId: z.uuid() },
+    description:
+      "CUSTOMER_TIME_CONFLICT: requestId, your own request at the overlapping time.",
+  },
+  [ERROR_CODE.RETURN_VISIT_PRICE]: {
+    shape: { cap: decimal },
+    description:
+      "RETURN_VISIT_PRICE: cap, the original job's final price; quote 0 or less than it.",
+  },
+  [ERROR_CODE.CANCEL_WINDOW_CLOSED]: {
+    shape: { closesAt: wallClock, reopensAt: wallClock },
+    description:
+      "CANCEL_WINDOW_CLOSED: closesAt (3 hours before the visit starts) and reopensAt (the visit's scheduled end).",
+  },
+};
+
+// The details of a status's codes that set them, each field present only
+// with its code; undefined when none of them does.
+function detailsOf(codes: readonly string[]): z.ZodType | undefined {
+  const sets = codes.flatMap((code) => {
+    const set = Object.hasOwn(DETAILS, code)
+      ? DETAILS[code as keyof typeof DETAILS]
+      : undefined;
+    return set ? [set] : [];
+  });
+  if (sets.length === 0) return undefined;
+  const shape = sets.reduce<z.ZodRawShape>(
+    (all, set) => ({ ...all, ...set.shape }),
+    {}
+  );
+  return documented(z.object(shape).partial().optional(), {
+    description: sets.map((set) => set.description).join(" "),
+  });
+}
+
+// One response per error status, its code limited to the codes that status
+// carries anywhere in the API, each listed with what it means. Every error
+// body is { error: { code, message } } (error-handler.ts), plus details on
+// the codes in DETAILS.
+const ERROR_RESPONSES: Record<string, Response> = Object.fromEntries(
+  [...codesByStatus()]
+    .sort(([a], [b]) => a - b)
+    .map(([status, docs]) => {
+      const details = detailsOf(docs.map(({ code }) => code));
+      return [
+        errorResponseName(status),
+        jsonResponse(
+          [
+            STATUS_CODES[status] ?? `HTTP ${status}`,
+            ...docs.map(({ code, meaning }) => `- \`${code}\`: ${meaning}`),
+          ].join("\n"),
+          z.object({
+            error: z.object({
+              code: z.enum(docs.map(({ code }) => code)),
+              message: documented(z.string(), {
+                description: "For people; the client acts on code.",
+              }),
+              ...(details ? { details } : {}),
+            }),
+          })
+        ),
+      ];
+    })
+);
+
+// An operation's error responses: the given statuses, plus 500, which any
+// route can return.
+export function errors(...statuses: number[]): Operation["responses"] {
+  return Object.fromEntries(
+    [...statuses, 500].map((status) => [
+      String(status),
+      { $ref: `#/components/responses/${errorResponseName(status)}` },
+    ])
+  );
+}
+
+// authenticate (middlewares/authenticate.ts): Authorization: Bearer <JWT>.
+export const BEARER_AUTH = [{ bearerAuth: [] }];
+
+// An operation description that starts with who may call it.
+export function whoCanCall(caller: string, details = ""): string {
+  return [`**Who can call:** ${caller}.`, details].filter(Boolean).join("\n\n");
+}
 
 // libraries/event-entries.ts EventEntry, the public view of a job event. The
 // service types `type` as a string; every event is written with a

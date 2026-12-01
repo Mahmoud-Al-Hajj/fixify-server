@@ -34,3 +34,14 @@ export const BOOKING_SOURCE = { INTAKE: "intake" } as const;
 // How long before a visit's scheduled start the provider may start it. A late
 // start is always allowed.
 export const EARLY_START_LIMIT_HOURS = 24;
+
+// A scheduled job cannot be cancelled, except with reason other and a note
+// (a late cancel), from this long before its earliest open visit starts until
+// that visit's scheduled end. Before the window, and after a missed visit's
+// end, the cancel is free.
+export const CANCEL_CUTOFF_HOURS = 3;
+
+// A booking with the same provider, in the same category, within this long
+// after the customer's last job with them was completed may be sent as a
+// return visit (a free or cheaper visit to fix that job).
+export const RETURN_VISIT_WINDOW_HOURS = 24;

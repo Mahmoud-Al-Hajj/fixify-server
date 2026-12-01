@@ -3,6 +3,8 @@ import { SERVICE_TYPE } from "../constants/service-type";
 import { REQUEST_ACTOR_ROLE } from "../constants/request-status";
 import { PHOTO_KIND } from "../constants/photo-kind";
 import { PIN_BOUNDS } from "../constants/booking";
+import { CANCEL_REASON, REASON_NOTE_MAX } from "../constants/cancel-reason";
+import { REJECT_REASON } from "../constants/reject-reason";
 import { formatWallClock } from "../models-db/format-datetime";
 
 export const LOCAL_DATETIME =
@@ -84,6 +86,9 @@ const bookingBase = {
   // Required: accepting a quote creates the first visit from it.
   requestedStart: localDateTime,
   isUrgent: z.boolean().default(false),
+  // The customer says this is about their last job with the provider
+  // (GET /requests/return-match); linked only if it still matches.
+  isReturnVisit: z.boolean().default(false),
 };
 
 // A half pin names the coordinate that is missing.
@@ -150,9 +155,22 @@ export const listRequestsQuerySchema = z.strictObject({
 });
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
 
+// GET /requests/return-match: the provider and category of the booking the
+// customer is about to send. Parsed from the raw strings, like the provider
+// search query.
+export const returnMatchQuerySchema = z.strictObject({
+  providerId: z.uuid(),
+  categoryId: z
+    .string()
+    .regex(/^\d+$/, "Expected a positive whole number")
+    .transform(Number)
+    .pipe(z.number().int().positive().max(65535)),
+});
+export type ReturnMatchQuery = z.infer<typeof returnMatchQuerySchema>;
+
 // DECIMAL(10,2) carried as a string end to end, never parsed to a number. The
-// digit limits cap it at 99999999.99; the second check rejects zero. Also the
-// shape of a provider's base rate (providers.schema.ts).
+// digit limits cap it at 99999999.99. Also the shape of a provider's base
+// rate (providers.schema.ts).
 export const PRICE = /^\d{1,8}(\.\d{1,2})?$/;
 
 export const proposeQuoteSchema = z.object({
@@ -161,8 +179,9 @@ export const proposeQuoteSchema = z.object({
     .regex(
       PRICE,
       "Price must be a decimal with at most 8 digits and 2 decimals"
-    )
-    .refine((value) => /[1-9]/.test(value), "Price must be greater than 0"),
+    ),
+  // Above 0 on a normal request, 0 or below the original's price on a return
+  // visit: checked by the service (assertQuotePrice), which knows which.
   // Required for a revised quote (request in progress), rejected otherwise.
   reason: z.string().trim().min(1).max(500).optional(),
 });
@@ -207,6 +226,43 @@ export const createReviewSchema = z.object({
   comment: z.string().trim().min(1).max(1000).nullable().default(null),
 });
 export type CreateReviewBody = z.infer<typeof createReviewSchema>;
+
+// A reason's free text: trimmed, at most REASON_NOTE_MAX characters, and a
+// blank note counts as absent.
+const reasonNote = z
+  .string()
+  .trim()
+  .max(REASON_NOTE_MAX)
+  .transform((value) => (value === "" ? undefined : value))
+  .optional();
+
+// Why a party cancels. Which reasons each role may give is checked by the
+// service (CANCEL_REASONS_BY_ROLE), which knows the caller's role.
+export const cancelRequestSchema = z
+  .strictObject({
+    reason: z.enum(CANCEL_REASON),
+    note: reasonNote,
+  })
+  .refine(
+    (body) => body.reason !== CANCEL_REASON.OTHER || body.note !== undefined,
+    { message: "A note is required with reason other", path: ["note"] }
+  );
+export type CancelRequestBody = z.infer<typeof cancelRequestSchema>;
+
+// Why the provider turns down a return visit. No body on a normal request;
+// whether a reason is required or refused is checked by the service, which
+// knows if the request is a return visit.
+export const rejectRequestSchema = z
+  .strictObject({
+    reason: z.enum(REJECT_REASON),
+    note: reasonNote,
+  })
+  .refine(
+    (body) => body.reason !== REJECT_REASON.OTHER || body.note !== undefined,
+    { message: "A note is required with reason other", path: ["note"] }
+  )
+  .optional();
+export type RejectRequestBody = z.infer<typeof rejectRequestSchema>;
 
 export const requestIdParamsSchema = z.object({
   id: z.uuid(),

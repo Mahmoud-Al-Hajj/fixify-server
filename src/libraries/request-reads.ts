@@ -33,6 +33,7 @@ import {
   type DiagnosisView,
 } from "./intake";
 import { toEventEntry, type EventEntry } from "./event-entries";
+import { cancelWindowView } from "./cancel-rules";
 import { loadRequestForActor } from "./request-access";
 
 // What either party reads about their requests: one request with its visits,
@@ -45,14 +46,18 @@ export interface RequestDetails {
   hasReview: boolean;
 }
 
+export type CancelWindowView = ReturnType<typeof cancelWindowView>;
+
 export interface RequestFullDetails extends RequestDetails {
   revisionReason: string | null;
   items: RequestItem[];
+  cancelWindow: CancelWindowView;
 }
 
 export interface RequestListEntry {
   request: NamedRequest;
   nextVisit: Visit | null;
+  cancelWindow: CancelWindowView;
 }
 
 export async function getRequestForActor(
@@ -94,7 +99,12 @@ export async function getRequestDetailsForActor(
     ? await findLatestQuoteReason(request.id)
     : null;
   const items = await listRequestItems(request.id);
-  return { ...details, revisionReason, items };
+  // Visits come ordered by scheduled_start.
+  const earliestOpen = details.visits.find((visit) =>
+    OPEN_VISIT_STATUSES.includes(visit.status)
+  );
+  const cancelWindow = cancelWindowView(request.status, earliestOpen ?? null);
+  return { ...details, revisionReason, items, cancelWindow };
 }
 
 // The job's history for either party, oldest first, in its public shape: no
@@ -158,7 +168,13 @@ export async function getIssueCard(
 
 async function attachNextVisits<T extends Request>(
   requests: T[]
-): Promise<Array<{ request: T; nextVisit: Visit | null }>> {
+): Promise<
+  Array<{
+    request: T;
+    nextVisit: Visit | null;
+    cancelWindow: CancelWindowView;
+  }>
+> {
   const openVisits = await findOpenVisitsForRequests(
     requests.map((request) => request.id),
     OPEN_VISIT_STATUSES
@@ -171,10 +187,14 @@ async function attachNextVisits<T extends Request>(
       nextVisitByRequest.set(visit.requestId, visit);
     }
   }
-  return requests.map((request) => ({
-    request,
-    nextVisit: nextVisitByRequest.get(request.id) ?? null,
-  }));
+  return requests.map((request) => {
+    const nextVisit = nextVisitByRequest.get(request.id) ?? null;
+    return {
+      request,
+      nextVisit,
+      cancelWindow: cancelWindowView(request.status, nextVisit),
+    };
+  });
 }
 
 export async function listRequestsForCustomer(

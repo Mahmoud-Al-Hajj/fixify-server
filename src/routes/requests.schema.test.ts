@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cancelRequestSchema,
   createRequestSchema,
+  proposeQuoteSchema,
   proposeRescheduleSchema,
+  rejectRequestSchema,
 } from "./requests.schema";
 
 // localDateTime, through a schema that uses it: Beirut wall-clock digits with
@@ -242,4 +245,111 @@ test("addressDetails: 301 characters fails", () => {
     result.error.issues.map((issue) => issue.path.join(".")),
     ["addressDetails"]
   );
+});
+
+// cancelRequestSchema: a reason is required, other needs a note, and the
+// note is trimmed and capped.
+const CANCEL_PARSES: Array<[string, unknown, unknown]> = [
+  ["a reason alone", { reason: "changed_plans" }, { reason: "changed_plans" }],
+  [
+    "other with a note, trimmed",
+    { reason: "other", note: "  Travelling  " },
+    { reason: "other", note: "Travelling" },
+  ],
+  [
+    "a blank note on a reason that needs none",
+    { reason: "changed_plans", note: "   " },
+    { reason: "changed_plans" },
+  ],
+  [
+    "a note of 300 characters",
+    { reason: "other", note: "x".repeat(300) },
+    { reason: "other", note: "x".repeat(300) },
+  ],
+];
+
+for (const [name, body, expected] of CANCEL_PARSES) {
+  test(`cancel body: ${name} parses`, () => {
+    const result = cancelRequestSchema.safeParse(body);
+    assert.ok(result.success);
+    assert.deepEqual(
+      Object.fromEntries(
+        Object.entries(result.data).filter(([, v]) => v !== undefined)
+      ),
+      expected
+    );
+  });
+}
+
+const CANCEL_FAILS: Array<[string, unknown, string]> = [
+  ["no body", undefined, ""],
+  ["a missing reason", { note: "x" }, "reason"],
+  ["an unknown reason", { reason: "bored" }, "reason"],
+  ["other without a note", { reason: "other" }, "note"],
+  ["other with a blank note", { reason: "other", note: "  " }, "note"],
+  [
+    "a note of 301 characters",
+    { reason: "other", note: "x".repeat(301) },
+    "note",
+  ],
+  ["an unknown key", { reason: "changed_plans", late: true }, ""],
+];
+
+for (const [name, body, path] of CANCEL_FAILS) {
+  test(`cancel body: ${name} fails`, () => {
+    const result = cancelRequestSchema.safeParse(body);
+    assert.equal(result.success, false);
+    assert.equal(result.error?.issues[0]?.path.join("."), path);
+  });
+}
+
+// isReturnVisit: optional on both shapes, false when absent.
+for (const [shape, body] of SHAPES) {
+  test(`isReturnVisit: a ${shape} body defaults it to false`, () => {
+    const result = createRequestSchema.safeParse(body);
+    assert.ok(result.success);
+    assert.equal(result.data.isReturnVisit, false);
+  });
+  test(`isReturnVisit: a ${shape} body takes true`, () => {
+    const result = createRequestSchema.safeParse({
+      ...body,
+      isReturnVisit: true,
+    });
+    assert.ok(result.success);
+    assert.equal(result.data.isReturnVisit, true);
+  });
+  test(`isReturnVisit: a ${shape} body refuses a string`, () => {
+    const result = createRequestSchema.safeParse({
+      ...body,
+      isReturnVisit: "yes",
+    });
+    assert.ok(!result.success);
+    assert.equal(result.error.issues[0]?.path.join("."), "isReturnVisit");
+  });
+}
+
+// rejectRequestSchema: no body, or a reason (other with a note).
+const REJECT_BODIES: Array<[string, unknown, boolean]> = [
+  ["no body", undefined, true],
+  ["a reason", { reason: "cannot_come" }, true],
+  ["other with a note", { reason: "other", note: "Different pipe" }, true],
+  ["other without a note", { reason: "other" }, false],
+  ["a cancel reason", { reason: "changed_plans" }, false],
+  ["an empty object", {}, false],
+  [
+    "a note of 301 characters",
+    { reason: "other", note: "x".repeat(301) },
+    false,
+  ],
+];
+
+for (const [name, body, ok] of REJECT_BODIES) {
+  test(`reject body: ${name} ${ok ? "parses" : "fails"}`, () => {
+    assert.equal(rejectRequestSchema.safeParse(body).success, ok);
+  });
+}
+
+test("quote body: 0 parses; the service decides if it is allowed", () => {
+  assert.ok(proposeQuoteSchema.safeParse({ price: "0" }).success);
+  assert.ok(!proposeQuoteSchema.safeParse({ price: "-1" }).success);
 });

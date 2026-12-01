@@ -106,6 +106,10 @@ function checkAction(
     proposal,
     actorUserId,
     now: beirutNow(),
+    visit: {
+      start: wallClockToDate(visit.scheduledStart),
+      end: wallClockToDate(visit.scheduledEnd),
+    },
     newStart,
   });
   return proposal;
