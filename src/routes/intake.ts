@@ -6,6 +6,7 @@ import { validateBody, validate } from "../middlewares/validate";
 import {
   customerTurnSchema,
   sessionIdParamsSchema,
+  sessionMessageParamsSchema,
   sessionPhotoParamsSchema,
 } from "./intake.schema";
 import {
@@ -13,6 +14,7 @@ import {
   addCustomerMessageHandler,
   getIntakeSessionHandler,
   getIntakePhotoHandler,
+  getIntakeAudioHandler,
   startAnalysisHandler,
 } from "../controllers/intake";
 
@@ -52,4 +54,10 @@ intakeRouter.get(
   "/:id/photos/:photoId",
   validate("params", sessionPhotoParamsSchema),
   getIntakePhotoHandler
+);
+
+intakeRouter.get(
+  "/:id/messages/:messageId/audio",
+  validate("params", sessionMessageParamsSchema),
+  getIntakeAudioHandler
 );

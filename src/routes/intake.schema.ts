@@ -19,3 +19,12 @@ export const sessionPhotoParamsSchema = z.object({
     .transform(Number),
 });
 export type SessionPhotoParams = z.infer<typeof sessionPhotoParamsSchema>;
+
+export const sessionMessageParamsSchema = z.object({
+  id: z.uuid(),
+  messageId: z
+    .string()
+    .regex(/^\d+$/, "Expected a positive whole number")
+    .transform(Number),
+});
+export type SessionMessageParams = z.infer<typeof sessionMessageParamsSchema>;

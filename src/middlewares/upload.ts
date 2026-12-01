@@ -6,8 +6,8 @@ import { readM4aSeconds } from "../libraries/m4a";
 
 export const MAX_PHOTOS = 5;
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-const MAX_VOICE_NOTE_SECONDS = 60;
-const MAX_VOICE_NOTE_BYTES = 1024 * 1024;
+export const MAX_VOICE_NOTE_SECONDS = 60;
+export const MAX_VOICE_NOTE_BYTES = 1024 * 1024;
 // A recording stopped at exactly 60 s measures slightly longer (AAC
 // encoder padding), so up to a second over is accepted and stored as 60.
 const VOICE_NOTE_TOLERANCE_SECONDS = 1;

@@ -267,6 +267,21 @@ export async function findIntakePhotoUrl(
   return rows[0]?.url ?? null;
 }
 
+// A message's voice note path, only if the message belongs to this session.
+// Served by the primary key.
+export async function findIntakeAudioPath(
+  messageId: number,
+  sessionId: string
+): Promise<string | null> {
+  const [rows] = await pool.query<
+    Array<RowDataPacket & { audio_path: string | null }>
+  >(`SELECT audio_path FROM intake_messages WHERE id = ? AND session_id = ?`, [
+    messageId,
+    sessionId,
+  ]);
+  return rows[0]?.audio_path ?? null;
+}
+
 // Whether the customer has written at least one message with text (the edge
 // trims bodies and rejects blank ones). Served by fk_im_session.
 export async function sessionHasCustomerText(

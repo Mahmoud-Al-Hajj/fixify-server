@@ -13,6 +13,7 @@ import type { IntakeSession } from "../models-db/intake";
 import {
   customerTurnSchema,
   sessionIdParamsSchema,
+  sessionMessageParamsSchema,
   sessionPhotoParamsSchema,
 } from "../routes/intake.schema";
 import { BEARER_AUTH, errors, wallClock, whoCanCall } from "./components";
@@ -152,17 +153,21 @@ const aiStatus = documented(z.enum(AI_STATUS), {
     "none: not analysed yet. pending: an analysis is running. done: diagnosis holds the result. failed: choose a category yourself.",
 });
 
-// A customer turn: multipart, so photos can travel with the text. The text
-// field comes from the route schema; the photos are checked by
+// A customer turn: multipart, so photos and a voice note can travel with the
+// text. The text field comes from the route schema; the files are checked by
 // middlewares/upload.ts.
-const TURN_BODY = multipartPhotos(customerTurnSchema, {
-  body: {
-    description: "What is wrong, in any language.",
-    example: "The pipe under the kitchen sink is leaking.",
+const TURN_BODY = multipartPhotos(
+  customerTurnSchema,
+  {
+    body: {
+      description: "What is wrong, in any language.",
+      example: "The pipe under the kitchen sink is leaking.",
+    },
   },
-});
+  { voiceNote: true }
+);
 
-const TURN_RULES = `Send text, photos, or both; an empty turn is a 400. A session holds a limited number of photos in all: over it, 400 ${ERROR_CODE.SESSION_PHOTO_CAP_REACHED}. A photo over the size limit is a 413.`;
+const TURN_RULES = `Send text, photos, a voice note, or any mix; an empty turn is a 400. A session holds a limited number of photos (400 ${ERROR_CODE.SESSION_PHOTO_CAP_REACHED}) and of voice notes (400 ${ERROR_CODE.SESSION_VOICE_CAP_REACHED}) in all. A voice note that is not AAC .m4a or is too long is a 400; a file over its size limit is a 413.`;
 
 // controllers/intake.ts getIntakeSessionHandler. Checked against the model
 // and service types; the controller's own code is not covered.
@@ -309,6 +314,32 @@ export const intakePaths: Paths = {
         200: {
           description: "The photo",
           content: { "image/jpeg": {}, "image/png": {} },
+        },
+        ...errors(400, 401, 403, 404),
+      },
+    },
+  },
+  "/intake-sessions/{id}/messages/{messageId}/audio": {
+    get: {
+      tags: TAGS,
+      operationId: "getIntakeAudio",
+      summary: "A message's voice note",
+      description: whoCanCall(
+        "the session's customer, or the provider assigned to the request booked from it"
+      ),
+      security: BEARER_AUTH,
+      parameters: parameters("path", sessionMessageParamsSchema, {
+        id: SESSION_ID,
+        messageId: {
+          description: "A message id, from the session's messages.",
+          example: "1",
+        },
+      }),
+      responses: {
+        200: {
+          description:
+            "The voice note (AAC in .m4a). A Range header gets a 206 with that part, so a player can seek.",
+          content: { "audio/mp4": {} },
         },
         ...errors(400, 401, 403, 404),
       },

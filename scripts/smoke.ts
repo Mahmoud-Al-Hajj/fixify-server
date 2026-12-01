@@ -37,6 +37,7 @@ import { JOB_EVENT_TYPE } from "../src/constants/job-event-type";
 const PORT = 3101;
 const BASE = `http://localhost:${PORT}`;
 const PHOTO = "fixtures/diagnosis/photos/sink-leak.jpg";
+const VOICE_NOTE = "fixtures/diagnosis/audio/voice-plus-photo.m4a";
 const PASSWORD = "Smoke1234!";
 const AREA = "Beirut";
 
@@ -253,6 +254,19 @@ async function journey(): Promise<void> {
   await step("intake message with a photo", 201, () =>
     api("POST", `/intake-sessions/${sessionId}/messages`, customer, photo)
   );
+  const voice = new FormData();
+  voice.append(
+    "audio",
+    new Blob([await readFile(VOICE_NOTE)], { type: "audio/mp4" }),
+    "voice.m4a"
+  );
+  await step(
+    "intake message with a voice note",
+    201,
+    () =>
+      api("POST", `/intake-sessions/${sessionId}/messages`, customer, voice),
+    [["message.audio.seconds", 7]]
+  );
   const analysis = () =>
     api("POST", `/intake-sessions/${sessionId}/analysis`, customer);
   let categoryId = plumberId;
@@ -411,6 +425,18 @@ async function journey(): Promise<void> {
     () => getPhoto(photoUrl, customer),
     [["contentType", "image/jpeg"]]
   );
+  const voiceUrl = list(customerCard, "issueCard.messages")
+    .map((m) => at(m, "audio.url"))
+    .find((url): url is string => typeof url === "string");
+  if (voiceUrl === undefined) {
+    throw new SmokeFailure("the issue card lists no voice note");
+  }
+  await step(
+    "provider plays the voice note from the issue card",
+    200,
+    () => getPhoto(voiceUrl, provider),
+    [["contentType", "audio/mp4"]]
+  );
   await step("refused: another customer opens the issue card", 403, () =>
     api("GET", req("/issue-card"), other)
   );
@@ -512,6 +538,9 @@ async function journey(): Promise<void> {
   );
   await step("refused: a stranger fetches the intake photo", 403, () =>
     getPhoto(photoUrl, stranger)
+  );
+  await step("refused: a stranger plays the voice note", 403, () =>
+    getPhoto(voiceUrl, stranger)
   );
 
   // Quote, acceptance, reschedule. Another customer books the same time while

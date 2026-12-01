@@ -8,6 +8,7 @@ import {
   findIntakeSession,
   listIntakeMessages,
   findIntakePhotoUrl,
+  findIntakeAudioPath,
   lockIntakeSession,
   readSessionFreeze,
   type IntakeAudio,
@@ -259,23 +260,45 @@ export function currentDiagnosis(
   return currentStoredDiagnosis(session)?.diagnosis ?? null;
 }
 
-// Readable by the session's customer, or by the provider assigned to the
-// request booked from it. Returns the file's absolute path.
-export async function getIntakePhotoPath(
+// A session's files are readable by its customer, or by the provider
+// assigned to the request booked from it.
+async function assertMayReadSessionFiles(
   sessionId: string,
-  photoId: number,
   userId: string
-): Promise<string> {
+): Promise<void> {
   const session = await findIntakeSession(sessionId);
   if (!session) {
     throw new NotFoundError("Intake session not found");
   }
   if (session.customerId !== userId && session.providerId !== userId) {
-    throw new ForbiddenError("You may not view this photo");
+    throw new ForbiddenError("You may not open this session's files");
   }
+}
+
+// Returns the file's absolute path.
+export async function getIntakePhotoPath(
+  sessionId: string,
+  photoId: number,
+  userId: string
+): Promise<string> {
+  await assertMayReadSessionFiles(sessionId, userId);
   const url = await findIntakePhotoUrl(photoId, sessionId);
   if (url === null) {
     throw new NotFoundError("Photo not found");
   }
   return photoFilePath(url);
+}
+
+// Returns the voice note file's absolute path; 404 when the message has none.
+export async function getIntakeAudioPath(
+  sessionId: string,
+  messageId: number,
+  userId: string
+): Promise<string> {
+  await assertMayReadSessionFiles(sessionId, userId);
+  const audioPath = await findIntakeAudioPath(messageId, sessionId);
+  if (audioPath === null) {
+    throw new NotFoundError("Voice note not found");
+  }
+  return photoFilePath(audioPath);
 }

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { JSONSchema } from "zod/v4/core";
-import { MAX_PHOTO_BYTES, MAX_PHOTOS } from "../middlewares/upload";
+import {
+  MAX_PHOTO_BYTES,
+  MAX_PHOTOS,
+  MAX_VOICE_NOTE_BYTES,
+  MAX_VOICE_NOTE_SECONDS,
+} from "../middlewares/upload";
 import { phoneRegex } from "../routes/auth.schema";
 import { HOUR_MINUTE } from "../routes/providers.schema";
 import {
@@ -232,10 +237,12 @@ export function jsonBody(
 
 // A multipart upload: the route schema's text fields, each with a
 // description (and an example), plus the photos middlewares/upload.ts
-// accepts. A field that is not in the schema throws.
+// accepts, and with voiceNote the intake turn's one voice note. A field that
+// is not in the schema throws.
 export function multipartPhotos(
   schema: z.ZodType,
-  fields: Record<string, { description: string; example: string }>
+  fields: Record<string, { description: string; example: string }>,
+  { voiceNote = false }: { voiceNote?: boolean } = {}
 ): RequestBody {
   const converted = toSchema(schema, "input");
   for (const [name, { description, example }] of Object.entries(fields)) {
@@ -262,9 +269,19 @@ export function multipartPhotos(
               items: { type: "string", format: "binary" },
               description: `Up to ${MAX_PHOTOS} JPEG or PNG photos, at most ${MAX_PHOTO_BYTES / (1024 * 1024)} MB each; the type is checked from the file's bytes.`,
             },
+            ...(voiceNote && {
+              audio: {
+                type: "string",
+                format: "binary",
+                description: `At most one voice note: AAC audio in an .m4a file, at most ${MAX_VOICE_NOTE_SECONDS} seconds and ${MAX_VOICE_NOTE_BYTES / (1024 * 1024)} MB. The format and length are read from the file's bytes; send no duration.`,
+              },
+            }),
           },
         },
-        encoding: { photos: { contentType: "image/jpeg, image/png" } },
+        encoding: {
+          photos: { contentType: "image/jpeg, image/png" },
+          ...(voiceNote && { audio: { contentType: "audio/mp4" } }),
+        },
       },
     },
   };

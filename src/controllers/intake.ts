@@ -9,6 +9,7 @@ import type { IntakeMessage } from "../models-db/intake";
 import type {
   CustomerTurnBody,
   SessionIdParams,
+  SessionMessageParams,
   SessionPhotoParams,
 } from "../routes/intake.schema";
 
@@ -109,6 +110,27 @@ export async function getIntakePhotoHandler(
   res.sendFile(filePath, (err) => {
     if (err && !res.headersSent) {
       next(new NotFoundError("Photo not found"));
+    }
+  });
+}
+
+// sendFile sets audio/mp4 from the .m4a extension and answers Range
+// requests, so players can seek.
+export async function getIntakeAudioHandler(
+  req: Request,
+  res: Response<unknown, ParamsLocals<SessionMessageParams>>,
+  next: NextFunction
+): Promise<void> {
+  const user = requireUser(req);
+  const { id, messageId } = res.locals.params;
+  const filePath = await intakeService.getIntakeAudioPath(
+    id,
+    messageId,
+    user.id
+  );
+  res.sendFile(filePath, (err) => {
+    if (err && !res.headersSent) {
+      next(new NotFoundError("Voice note not found"));
     }
   });
 }
