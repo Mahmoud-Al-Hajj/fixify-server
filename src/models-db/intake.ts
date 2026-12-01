@@ -39,11 +39,19 @@ interface IntakeSessionRow extends RowDataPacket {
   created_at: string;
 }
 
+// A customer's voice note: path is the storage path relative to the uploads
+// directory, seconds its length as measured at upload.
+export interface IntakeAudio {
+  path: string;
+  seconds: number;
+}
+
 // photos[].url is the storage path relative to the uploads directory.
 export interface IntakeMessage {
   id: number;
   sender: MessageSender;
   body: string | null;
+  audio: IntakeAudio | null;
   createdAt: string;
   photos: Array<{ id: number; url: string }>;
 }
@@ -52,6 +60,8 @@ interface IntakeMessageRow extends RowDataPacket {
   id: number;
   sender: string;
   body: string | null;
+  audio_path: string | null;
+  audio_seconds: number | null;
   created_at: string;
 }
 
@@ -74,11 +84,24 @@ export async function insertIntakeSession(
 // Returns the new message id (BIGINT auto-increment, so turns keep order).
 export async function insertIntakeMessage(
   conn: PoolConnection,
-  input: { sessionId: string; sender: MessageSender; body: string | null }
+  input: {
+    sessionId: string;
+    sender: MessageSender;
+    body: string | null;
+    audio: IntakeAudio | null;
+  }
 ): Promise<number> {
   const [result] = await conn.query<ResultSetHeader>(
-    `INSERT INTO intake_messages (session_id, sender, body) VALUES (?, ?, ?)`,
-    [input.sessionId, input.sender, input.body]
+    `INSERT INTO intake_messages
+       (session_id, sender, body, audio_path, audio_seconds)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      input.sessionId,
+      input.sender,
+      input.body,
+      input.audio?.path ?? null,
+      input.audio?.seconds ?? null,
+    ]
   );
   return result.insertId;
 }
@@ -160,26 +183,37 @@ export async function lockIntakeSession(
     : null;
 }
 
-// Whether a request was booked from the session, and how many photos it
-// holds. Read after lockIntakeSession, in the same transaction. Served by
-// uq_req_intake_session, fk_im_session and fk_ip_message.
+// Whether a request was booked from the session, and how many photos and
+// voice notes it holds. Read after lockIntakeSession, in the same
+// transaction. Served by uq_req_intake_session, fk_im_session and
+// fk_ip_message.
 export async function readSessionFreeze(
   conn: PoolConnection,
   id: string
-): Promise<{ booked: boolean; photoCount: number }> {
+): Promise<{ booked: boolean; photoCount: number; voiceNoteCount: number }> {
   const [rows] = await conn.query<
-    Array<RowDataPacket & { booked: number; photo_count: number }>
+    Array<
+      RowDataPacket & {
+        booked: number;
+        photo_count: number;
+        voice_note_count: number;
+      }
+    >
   >(
     `SELECT EXISTS (SELECT 1 FROM requests WHERE intake_session_id = ?) AS booked,
             (SELECT COUNT(*) FROM intake_photos p
              JOIN intake_messages m ON m.id = p.message_id
-             WHERE m.session_id = ?) AS photo_count`,
-    [id, id]
+             WHERE m.session_id = ?) AS photo_count,
+            (SELECT COUNT(*) FROM intake_messages
+             WHERE session_id = ? AND audio_path IS NOT NULL)
+              AS voice_note_count`,
+    [id, id, id]
   );
   const row = rows[0];
   return {
     booked: Number(row?.booked) === 1,
     photoCount: Number(row?.photo_count ?? 0),
+    voiceNoteCount: Number(row?.voice_note_count ?? 0),
   };
 }
 
@@ -191,7 +225,8 @@ export async function listIntakeMessages(
   db: Pool | PoolConnection = pool
 ): Promise<IntakeMessage[]> {
   const [messages] = await db.query<IntakeMessageRow[]>(
-    `SELECT id, sender, body, created_at FROM intake_messages
+    `SELECT id, sender, body, audio_path, audio_seconds, created_at
+     FROM intake_messages
      WHERE session_id = ? ORDER BY id`,
     [sessionId]
   );
@@ -205,6 +240,10 @@ export async function listIntakeMessages(
     id: message.id,
     sender: message.sender as MessageSender,
     body: message.body,
+    audio:
+      message.audio_path === null || message.audio_seconds === null
+        ? null
+        : { path: message.audio_path, seconds: message.audio_seconds },
     createdAt: formatMysqlDateTime(message.created_at),
     photos: photos
       .filter((photo) => photo.message_id === message.id)
@@ -228,18 +267,35 @@ export async function findIntakePhotoUrl(
   return rows[0]?.url ?? null;
 }
 
-// Whether the customer has written at least one message with text (the edge
-// trims bodies and rejects blank ones). Served by fk_im_session.
-export async function sessionHasCustomerText(
+// A message's voice note path, only if the message belongs to this session.
+// Served by the primary key.
+export async function findIntakeAudioPath(
+  messageId: number,
+  sessionId: string
+): Promise<string | null> {
+  const [rows] = await pool.query<
+    Array<RowDataPacket & { audio_path: string | null }>
+  >(`SELECT audio_path FROM intake_messages WHERE id = ? AND session_id = ?`, [
+    messageId,
+    sessionId,
+  ]);
+  return rows[0]?.audio_path ?? null;
+}
+
+// Whether the customer has described the problem in at least one message,
+// in text or in a voice note (the edge trims bodies and rejects blank ones).
+// Served by fk_im_session.
+export async function sessionHasCustomerDescription(
   sessionId: string
 ): Promise<boolean> {
-  const [rows] = await pool.query<Array<RowDataPacket & { has_text: number }>>(
+  const [rows] = await pool.query<Array<RowDataPacket & { described: number }>>(
     `SELECT EXISTS (SELECT 1 FROM intake_messages
-                    WHERE session_id = ? AND sender = ? AND body IS NOT NULL)
-            AS has_text`,
+                    WHERE session_id = ? AND sender = ?
+                      AND (body IS NOT NULL OR audio_path IS NOT NULL))
+            AS described`,
     [sessionId, MESSAGE_SENDER.CUSTOMER]
   );
-  return Number(rows[0]?.has_text) === 1;
+  return Number(rows[0]?.described) === 1;
 }
 
 // Starts an analysis if the session is the customer's, not already pending,

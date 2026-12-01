@@ -1,11 +1,12 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/authenticate";
-import { uploadPhotos } from "../middlewares/upload";
+import { uploadIntakeTurn } from "../middlewares/upload";
 import { analysisRateLimiter } from "../middlewares/rate-limit";
 import { validateBody, validate } from "../middlewares/validate";
 import {
   customerTurnSchema,
   sessionIdParamsSchema,
+  sessionMessageParamsSchema,
   sessionPhotoParamsSchema,
 } from "./intake.schema";
 import {
@@ -13,6 +14,7 @@ import {
   addCustomerMessageHandler,
   getIntakeSessionHandler,
   getIntakePhotoHandler,
+  getIntakeAudioHandler,
   startAnalysisHandler,
 } from "../controllers/intake";
 
@@ -22,7 +24,7 @@ intakeRouter.use(authenticate);
 
 intakeRouter.post(
   "/",
-  uploadPhotos,
+  uploadIntakeTurn,
   validateBody(customerTurnSchema),
   createIntakeSessionHandler
 );
@@ -30,7 +32,7 @@ intakeRouter.post(
 intakeRouter.post(
   "/:id/messages",
   validate("params", sessionIdParamsSchema),
-  uploadPhotos,
+  uploadIntakeTurn,
   validateBody(customerTurnSchema),
   addCustomerMessageHandler
 );
@@ -52,4 +54,10 @@ intakeRouter.get(
   "/:id/photos/:photoId",
   validate("params", sessionPhotoParamsSchema),
   getIntakePhotoHandler
+);
+
+intakeRouter.get(
+  "/:id/messages/:messageId/audio",
+  validate("params", sessionMessageParamsSchema),
+  getIntakeAudioHandler
 );

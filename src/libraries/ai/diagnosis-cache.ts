@@ -4,8 +4,9 @@ import { buildContent, PROMPT_VERSION } from "./diagnosis-prompt";
 import type { HedgedDiagnosis } from "./hedged-diagnose";
 
 // Reuses a valid diagnosis when the model would get exactly the same input
-// again: the same prompt version, configured model, text and photo bytes, from
-// any session. In memory only: a restart empties it. Failures are never cached.
+// again: the same prompt version, configured model, text, photo and voice-note
+// bytes, from any session. In memory only: a restart empties it. Failures are
+// never cached.
 
 export const DIAGNOSIS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const DIAGNOSIS_CACHE_MAX_ENTRIES = 500;
@@ -23,7 +24,7 @@ export function diagnosisCacheKey(
       JSON.stringify([
         PROMPT_VERSION,
         model,
-        buildContent(input.messages, input.photos),
+        buildContent(input.messages, input.photos, input.audio),
       ])
     )
     .digest("hex");

@@ -5,6 +5,7 @@ import { env } from "../../config/env";
 import {
   buildContent,
   SYSTEM_INSTRUCTION,
+  type PromptAudio,
   type PromptMessage,
   type PromptPhoto,
 } from "./diagnosis-prompt";
@@ -35,6 +36,7 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 3072;
 export interface DiagnosisInput {
   messages: PromptMessage[];
   photos: PromptPhoto[];
+  audio: PromptAudio[];
 }
 
 // Production passes only the model (the hedge's fallback); the replay script
@@ -87,7 +89,7 @@ export async function diagnose(
       {
         model,
         system_instruction: SYSTEM_INSTRUCTION,
-        input: buildContent(input.messages, input.photos),
+        input: buildContent(input.messages, input.photos, input.audio),
         response_format: {
           type: "text",
           mime_type: "application/json",

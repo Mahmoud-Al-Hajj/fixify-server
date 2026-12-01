@@ -204,11 +204,14 @@ export async function createRequestFromSession(
     const description = buildDescription(
       messages
         .filter((message) => message.sender === MESSAGE_SENDER.CUSTOMER)
-        .map((message) => message.body)
+        .map((message) => ({
+          body: message.body,
+          audioSeconds: message.audio?.seconds ?? null,
+        }))
     );
     if (description === null) {
       throw new ValidationError(
-        "Describe the problem in words before booking",
+        "Describe the problem in words or a voice note before booking",
         ERROR_CODE.SESSION_HAS_NO_TEXT
       );
     }

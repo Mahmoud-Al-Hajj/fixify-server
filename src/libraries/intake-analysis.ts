@@ -10,7 +10,7 @@ import {
   listIntakeMessages,
   markAnalysisDone,
   markAnalysisFailed,
-  sessionHasCustomerText,
+  sessionHasCustomerDescription,
   startAnalysisAttempt,
 } from "../models-db/intake";
 import { AI_STATUS, type AiStatus } from "../constants/ai-status";
@@ -23,7 +23,7 @@ import {
   TooManyRequestsError,
   ValidationError,
 } from "../constants/errors";
-import { INTAKE_PHOTO_DIR, loadOwnSession } from "./intake";
+import { INTAKE_AUDIO_DIR, INTAKE_PHOTO_DIR, loadOwnSession } from "./intake";
 import { UPLOADS_DIR } from "./photo-files";
 import { diagnose, type DiagnosisInput } from "./ai/gemini";
 import {
@@ -52,6 +52,9 @@ const MAX_ANALYSIS_ATTEMPTS = 3;
 const MAX_PHOTOS_PER_ANALYSIS = 6;
 const RAW_OUTPUT_LOG_BYTES = 2048;
 const INTAKE_PHOTO_ROOT = path.resolve(UPLOADS_DIR, INTAKE_PHOTO_DIR);
+const INTAKE_AUDIO_ROOT = path.resolve(UPLOADS_DIR, INTAKE_AUDIO_DIR);
+// Gemini accepts audio/m4a, not audio/mp4 (docs/ai-plan.md §4.4).
+const VOICE_NOTE_MIME_TYPE = "audio/m4a";
 const MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".png": "image/png",
@@ -74,9 +77,9 @@ export async function startAnalysis(
     );
   }
   const session = await loadOwnSession(sessionId, customerId);
-  if (!(await sessionHasCustomerText(sessionId))) {
+  if (!(await sessionHasCustomerDescription(sessionId))) {
     throw new ValidationError(
-      "Describe the problem in words before asking for a diagnosis",
+      "Describe the problem in words or a voice note before asking for a diagnosis",
       ERROR_CODE.SESSION_HAS_NO_TEXT
     );
   }
@@ -152,6 +155,7 @@ async function runAnalysis(
         sessionId,
         sender: MESSAGE_SENDER.AI,
         body: aiMessageBody(result.diagnosis),
+        audio: null,
       });
       return true;
     });
@@ -240,9 +244,10 @@ async function diagnoseOrReuse(
   };
 }
 
-// The messages in order and the newest photos, read from the paths stored in
-// intake_photos and only from inside the intake upload directory. A photo
-// whose file is missing is left out rather than failing the analysis.
+// The messages in order, the newest photos and every voice note (at most 3
+// per session), read from the paths stored in the rows and only from inside
+// their intake upload directory. A file that is missing is left out rather
+// than failing the analysis.
 // photoIds: the ids of the photos sent, in the order the model sees them, so
 // a diagnosis's photoIndex can be read back as a photo id.
 async function loadAnalysisInput(
@@ -258,7 +263,9 @@ async function loadAnalysisInput(
   const photos = await Promise.all(
     newest.map(async (photo) => {
       const mimeType = photoMimeType(photo.url);
-      const bytes = await readPhotoIfPresent(intakePhotoFile(photo.url));
+      const bytes = await readFileIfPresent(
+        storedFile(INTAKE_PHOTO_ROOT, photo.url)
+      );
       if (bytes === null) {
         logger.warn("intake photo file missing; analysing without it", {
           sessionId,
@@ -275,23 +282,46 @@ async function loadAnalysisInput(
     })
   );
   const sent = photos.filter((photo) => photo !== null);
+  const audio = await Promise.all(
+    messages.map(async (message) => {
+      if (message.audio === null) return null;
+      const bytes = await readFileIfPresent(
+        storedFile(INTAKE_AUDIO_ROOT, message.audio.path)
+      );
+      if (bytes === null) {
+        logger.warn("intake voice note file missing; analysing without it", {
+          sessionId,
+          messageId: message.id,
+        });
+        return null;
+      }
+      return {
+        messageId: message.id,
+        mimeType: VOICE_NOTE_MIME_TYPE,
+        data: bytes.toString("base64"),
+      };
+    })
+  );
   return {
     messages,
     photos: sent,
+    audio: audio.filter((clip) => clip !== null),
     photoIds: photosInContentOrder(messages, sent).map((photo) => photo.id),
   };
 }
 
-function intakePhotoFile(url: string): string {
-  const file = path.resolve(UPLOADS_DIR, url);
-  if (!file.startsWith(INTAKE_PHOTO_ROOT + path.sep)) {
-    throw new Error("Intake photo path is outside the intake upload directory");
+// A path stored in a row, resolved under UPLOADS_DIR and refused unless it
+// stays inside root.
+function storedFile(root: string, storedPath: string): string {
+  const file = path.resolve(UPLOADS_DIR, storedPath);
+  if (!file.startsWith(root + path.sep)) {
+    throw new Error("Stored intake file is outside its upload directory");
   }
   return file;
 }
 
 // null only when the file does not exist; any other read error is rethrown.
-async function readPhotoIfPresent(file: string): Promise<Buffer | null> {
+async function readFileIfPresent(file: string): Promise<Buffer | null> {
   try {
     return await readFile(file);
   } catch (err) {
