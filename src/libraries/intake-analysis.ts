@@ -152,6 +152,7 @@ async function runAnalysis(
         sessionId,
         sender: MESSAGE_SENDER.AI,
         body: aiMessageBody(result.diagnosis),
+        audio: null,
       });
       return true;
     });

@@ -95,6 +95,8 @@ CREATE TABLE intake_messages (
   session_id  CHAR(36) CHARACTER SET ascii NOT NULL,
   sender      VARCHAR(10) NOT NULL,
   body        VARCHAR(2000),
+  audio_path    VARCHAR(500),                -- a voice note under uploads/ (migration 014)
+  audio_seconds TINYINT UNSIGNED,            -- its length, measured by the server
   created_at  DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   CONSTRAINT fk_im_session FOREIGN KEY (session_id)
@@ -356,7 +358,11 @@ ALTER TABLE intake_sessions
 
 -- NEW
 ALTER TABLE intake_messages
-  ADD CONSTRAINT chk_im_sender CHECK (sender IN ('customer','ai'));
+  ADD CONSTRAINT chk_im_sender CHECK (sender IN ('customer','ai')),
+  ADD CONSTRAINT chk_im_audio CHECK (
+    (audio_path IS NULL) = (audio_seconds IS NULL) AND
+    (audio_seconds IS NULL OR audio_seconds BETWEEN 1 AND 60) AND
+    (audio_path IS NULL OR sender = 'customer'));
 
 -- NEW
 ALTER TABLE request_items

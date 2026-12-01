@@ -10,6 +10,7 @@ import {
   findIntakePhotoUrl,
   lockIntakeSession,
   readSessionFreeze,
+  type IntakeAudio,
   type IntakeSession,
   type IntakeMessage,
 } from "../models-db/intake";
@@ -35,19 +36,25 @@ import {
   photoFilePath,
   removePhotos,
   storePhotos,
+  storeVoiceNote,
   type Photo,
+  type VoiceNote,
 } from "./photo-files";
 
 export const INTAKE_PHOTO_DIR = "intake";
+export const INTAKE_AUDIO_DIR = "intake-audio";
 // Disk space, not the AI: only the newest few photos go to the model.
 const MAX_PHOTOS_PER_SESSION = 20;
+// Every voice note goes to the model, so this also bounds its audio tokens.
+const MAX_VOICE_NOTES_PER_SESSION = 3;
 
 export interface CustomerTurn {
   body: string | null;
   photos: readonly Photo[];
+  voiceNote: VoiceNote | null;
 }
 
-// Stores the turn's photos, then, in one transaction, runs `prepare` (create
+// Stores the turn's files, then, in one transaction, runs `prepare` (create
 // the session, or lock and check it) and inserts the message and photo rows.
 // If the transaction fails or refuses the turn, the files are removed again.
 async function recordCustomerTurn(
@@ -55,23 +62,35 @@ async function recordCustomerTurn(
   turn: CustomerTurn,
   prepare: (conn: PoolConnection) => Promise<void>
 ): Promise<number> {
-  if (turn.body === null && turn.photos.length === 0) {
-    throw new ValidationError("Send a message, a photo, or both");
+  if (
+    turn.body === null &&
+    turn.photos.length === 0 &&
+    turn.voiceNote === null
+  ) {
+    throw new ValidationError("Send a message, a photo or a voice note");
   }
   const urls = await storePhotos(INTAKE_PHOTO_DIR, turn.photos);
+  let audio: IntakeAudio | null = null;
   try {
+    if (turn.voiceNote !== null) {
+      audio = {
+        path: await storeVoiceNote(INTAKE_AUDIO_DIR, turn.voiceNote),
+        seconds: turn.voiceNote.seconds,
+      };
+    }
     return await withTransaction(async (conn) => {
       await prepare(conn);
       const messageId = await insertIntakeMessage(conn, {
         sessionId,
         sender: MESSAGE_SENDER.CUSTOMER,
         body: turn.body,
+        audio,
       });
       await insertIntakePhotos(conn, messageId, urls);
       return messageId;
     });
   } catch (err) {
-    await removePhotos(urls);
+    await removePhotos(audio === null ? urls : [...urls, audio.path]);
     throw err;
   }
 }
@@ -112,13 +131,16 @@ async function lockSessionForTurn(
   conn: PoolConnection,
   sessionId: string,
   customerId: string,
-  newPhotos: number
+  turn: CustomerTurn
 ): Promise<void> {
   const session = await lockIntakeSession(conn, sessionId);
   if (!session || session.customerId !== customerId) {
     throw new NotFoundError("Intake session not found");
   }
-  const { booked, photoCount } = await readSessionFreeze(conn, sessionId);
+  const { booked, photoCount, voiceNoteCount } = await readSessionFreeze(
+    conn,
+    sessionId
+  );
   if (booked) {
     throw new ConflictError(
       "This problem has already been booked; describe a new one in a new session",
@@ -131,10 +153,19 @@ async function lockSessionForTurn(
       ERROR_CODE.ANALYSIS_PENDING
     );
   }
-  if (photoCount + newPhotos > MAX_PHOTOS_PER_SESSION) {
+  if (photoCount + turn.photos.length > MAX_PHOTOS_PER_SESSION) {
     throw new ValidationError(
       `A problem can have at most ${MAX_PHOTOS_PER_SESSION} photos; this one already has ${photoCount}`,
       ERROR_CODE.SESSION_PHOTO_CAP_REACHED
+    );
+  }
+  if (
+    turn.voiceNote !== null &&
+    voiceNoteCount >= MAX_VOICE_NOTES_PER_SESSION
+  ) {
+    throw new ValidationError(
+      `A problem can have at most ${MAX_VOICE_NOTES_PER_SESSION} voice notes; describe the rest in words`,
+      ERROR_CODE.SESSION_VOICE_CAP_REACHED
     );
   }
 }
@@ -145,7 +176,7 @@ export async function addCustomerMessage(
   turn: CustomerTurn
 ): Promise<IntakeMessage> {
   const messageId = await recordCustomerTurn(sessionId, turn, (conn) =>
-    lockSessionForTurn(conn, sessionId, customerId, turn.photos.length)
+    lockSessionForTurn(conn, sessionId, customerId, turn)
   );
   const message = (await listIntakeMessages(sessionId)).find(
     (candidate) => candidate.id === messageId

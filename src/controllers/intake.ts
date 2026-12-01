@@ -3,7 +3,7 @@ import * as intakeService from "../libraries/intake";
 import { startAnalysis } from "../libraries/intake-analysis";
 import { requireUser } from "../middlewares/authenticate";
 import { NotFoundError } from "../constants/errors";
-import type { PhotoLocals } from "../middlewares/upload";
+import type { IntakeTurnLocals } from "../middlewares/upload";
 import type { ParamsLocals } from "../middlewares/validate";
 import type { IntakeMessage } from "../models-db/intake";
 import type {
@@ -14,22 +14,33 @@ import type {
 
 export async function createIntakeSessionHandler(
   req: Request,
-  res: Response<unknown, PhotoLocals>
+  res: Response<unknown, IntakeTurnLocals>
 ): Promise<void> {
   const customer = requireUser(req);
   const { body } = req.body as CustomerTurnBody;
   const { id, aiStatus, createdAt } = await intakeService.createIntakeSession(
     customer.id,
-    { body: body ?? null, photos: res.locals.photos }
+    {
+      body: body ?? null,
+      photos: res.locals.photos,
+      voiceNote: res.locals.voiceNote,
+    }
   );
   res.status(201).json({ session: { id, aiStatus, createdAt } });
 }
 
-// Photos are exposed as the authenticated route that serves them, never as
-// the storage path.
+// Photos and the voice note are exposed as the authenticated routes that
+// serve them, never as the storage path.
 export function toMessageView(sessionId: string, message: IntakeMessage) {
   return {
     ...message,
+    audio:
+      message.audio === null
+        ? null
+        : {
+            url: `/intake-sessions/${sessionId}/messages/${message.id}/audio`,
+            seconds: message.audio.seconds,
+          },
     photos: message.photos.map((photo) => ({
       id: photo.id,
       url: `/intake-sessions/${sessionId}/photos/${photo.id}`,
@@ -39,7 +50,7 @@ export function toMessageView(sessionId: string, message: IntakeMessage) {
 
 export async function addCustomerMessageHandler(
   req: Request,
-  res: Response<unknown, PhotoLocals & ParamsLocals<SessionIdParams>>
+  res: Response<unknown, IntakeTurnLocals & ParamsLocals<SessionIdParams>>
 ): Promise<void> {
   const customer = requireUser(req);
   const { body } = req.body as CustomerTurnBody;
@@ -47,7 +58,11 @@ export async function addCustomerMessageHandler(
   const message = await intakeService.addCustomerMessage(
     sessionId,
     customer.id,
-    { body: body ?? null, photos: res.locals.photos }
+    {
+      body: body ?? null,
+      photos: res.locals.photos,
+      voiceNote: res.locals.voiceNote,
+    }
   );
   res.status(201).json({ message: toMessageView(sessionId, message) });
 }

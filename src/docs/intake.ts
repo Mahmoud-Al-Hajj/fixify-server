@@ -33,8 +33,8 @@ const SESSION_ID = {
   example: "00000000-0000-4000-8000-000000000001",
 };
 
-// controllers/intake.ts toMessageView: a message whose photos are the
-// authenticated route that serves them.
+// controllers/intake.ts toMessageView: a message whose photos and voice note
+// are the authenticated routes that serve them.
 export const messageView = z
   .object({
     id: z.number().int(),
@@ -43,6 +43,26 @@ export const messageView = z
         "customer: a turn the customer sent; ai: the diagnosis shown to them.",
     }),
     body: z.string().nullable(),
+    audio: documented(
+      z
+        .object({
+          url: documented(z.string(), {
+            description:
+              "GET this path, with the token, to play the voice note (audio/mp4; Range requests supported).",
+            examples: [
+              "/intake-sessions/00000000-0000-4000-8000-000000000001/messages/1/audio",
+            ],
+          }),
+          seconds: documented(z.number().int().min(1).max(60), {
+            description: "Its length, measured by the server.",
+          }),
+        })
+        .nullable(),
+      {
+        description:
+          "The customer's voice note on this message (AAC .m4a), or null.",
+      }
+    ),
     createdAt: wallClock,
     photos: z.array(
       z.object({

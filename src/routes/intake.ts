@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/authenticate";
-import { uploadPhotos } from "../middlewares/upload";
+import { uploadIntakeTurn } from "../middlewares/upload";
 import { analysisRateLimiter } from "../middlewares/rate-limit";
 import { validateBody, validate } from "../middlewares/validate";
 import {
@@ -22,7 +22,7 @@ intakeRouter.use(authenticate);
 
 intakeRouter.post(
   "/",
-  uploadPhotos,
+  uploadIntakeTurn,
   validateBody(customerTurnSchema),
   createIntakeSessionHandler
 );
@@ -30,7 +30,7 @@ intakeRouter.post(
 intakeRouter.post(
   "/:id/messages",
   validate("params", sessionIdParamsSchema),
-  uploadPhotos,
+  uploadIntakeTurn,
   validateBody(customerTurnSchema),
   addCustomerMessageHandler
 );
