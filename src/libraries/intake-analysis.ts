@@ -278,6 +278,7 @@ async function loadAnalysisInput(
   return {
     messages,
     photos: sent,
+    audio: [],
     photoIds: photosInContentOrder(messages, sent).map((photo) => photo.id),
   };
 }

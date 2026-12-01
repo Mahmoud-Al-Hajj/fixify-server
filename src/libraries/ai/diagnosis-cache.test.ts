@@ -31,6 +31,7 @@ function input(text: string, messageId = 1): DiagnosisInput {
   return {
     messages: [{ id: messageId, sender: "customer", body: text }],
     photos: [{ messageId, mimeType: "image/jpeg", data: "AAAA" }],
+    audio: [{ messageId, mimeType: "audio/m4a", data: "VVVV" }],
   };
 }
 
@@ -41,13 +42,16 @@ test("the key ignores message ids, so two sessions with the same input share it"
   );
 });
 
-test("the key changes with the text, the photo bytes and the model", () => {
+test("the key changes with the text, the photo and clip bytes and the model", () => {
   const key = diagnosisCacheKey("m", input("leak"));
   assert.notEqual(key, diagnosisCacheKey("m", input("leaks")));
   assert.notEqual(key, diagnosisCacheKey("other", input("leak")));
   const otherPhoto = input("leak");
   otherPhoto.photos[0] = { messageId: 1, mimeType: "image/jpeg", data: "BBBB" };
   assert.notEqual(key, diagnosisCacheKey("m", otherPhoto));
+  const otherClip = input("leak");
+  otherClip.audio[0] = { messageId: 1, mimeType: "audio/m4a", data: "WWWW" };
+  assert.notEqual(key, diagnosisCacheKey("m", otherClip));
 });
 
 test("an entry expires after the TTL", () => {
