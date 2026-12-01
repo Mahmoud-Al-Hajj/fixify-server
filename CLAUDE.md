@@ -63,7 +63,9 @@ Seven concepts. Understand the relationships before touching any of them.
 the customer. Holds the AI status and the raw AI diagnosis (`ai_diagnosis`, JSON). Its
 turns live in `intake_messages` (`sender` is `customer` or `ai`), and the images the
 customer attached live in `intake_photos`, one row per image, linked to the message it
-was sent with. A session that never becomes a job is still kept as the customer's history.
+was sent with. A customer message may also carry one voice note (`audio_path`,
+`audio_seconds`, migration 014; `docs/ai-plan.md` §4.4a). A session that never becomes a
+job is still kept as the customer's history.
 
 > Naming rule: **intake = before the job, request = the job.** The `intake_*` names are
 > final; do not rename them.
@@ -534,6 +536,9 @@ options laid out.
   before deploying the code that reads it, or every request read fails.
 - Migration 013 (`requests.return_of_request_id`) must be applied before deploying the
   code that reads it, or every request read fails.
+- Migration 014 (`intake_messages.audio_path`, `audio_seconds`) must be applied before
+  deploying the code that reads it, or every intake message read fails (session reads,
+  the issue card, analysis and booking from a session).
 
 
 ### Operations that require a transaction
@@ -678,6 +683,11 @@ For both:
 - An upload endpoint verifies ownership of the parent (intake session or request) exactly
   like any other user-owned resource.
 
+Voice notes follow the same rules: one per customer intake message, on
+`intake_messages.audio_path` (never in a photo table), AAC .m4a checked by its bytes and
+its length measured by the server (`libraries/m4a.ts`), at most 3 per session, readable
+only by the session's customer and the assigned provider (`docs/ai-plan.md` §4.4a).
+
 ---
 
 ## Security
@@ -794,7 +804,9 @@ by default.
 
 ## Working rules
 
-- Prompt and model work is frozen at v8: no prompt changes or replay runs unless something breaks.
+- Prompt and model work is frozen at v9 (voice notes, 2026-12-01): no prompt changes or
+  replay runs unless something breaks or the user asks (the prompt research, R1–R9, waits
+  for the user's go-ahead).
 - `docs/ai-plan.md` is the only plan. Doc changes are their own `docs:` commit (see
   "Commits").
 - Estimate and stop for approval only for steps over ~100 lines. Smaller changes: build,
