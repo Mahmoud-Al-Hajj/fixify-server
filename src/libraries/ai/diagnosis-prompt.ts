@@ -6,7 +6,7 @@ import {
 
 // Bump whenever SYSTEM_INSTRUCTION or either diagnosis schema changes; stored
 // in ai_diagnosis.promptVersion.
-export const PROMPT_VERSION = 9;
+export const PROMPT_VERSION = 10;
 
 // A Record so that adding a category without a hint fails to compile.
 const CATEGORY_HINTS: Record<CategoryName, string> = {
@@ -150,7 +150,9 @@ PARTS: parts or materials the professional will likely need, at most 10,
 named as a hardware store would. No tools. Empty if none or unsure.
 
 PHOTOS: they may be blurry, unrelated, or disagree with the text. If a photo
-contradicts the text, say so in the explanation and lower the confidence.
+shows something different from what the text describes, one observation says
+so (e.g. "The photo shows a leaking sink pipe, not the fridge described."),
+confidence is not high, and the explanation mentions it.
 If the text describes a problem at home but the photo shows something
 unrelated, diagnose from the text: one observation says the photo does not
 show the problem, confidence is not high, and missing info asks for a photo
