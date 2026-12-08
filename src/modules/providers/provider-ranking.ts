@@ -3,7 +3,6 @@ import {
   type ProviderSort,
 } from "../../constants/provider-sort";
 
-// The fields a search result is ordered by.
 export interface RankableMatch {
   rating: { average: number | null };
   // DECIMAL string for the searched trade; null when the provider set none.

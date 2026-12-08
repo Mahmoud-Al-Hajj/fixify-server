@@ -5,8 +5,6 @@ import { PROVIDER_SORT } from "../../constants/provider-sort";
 import { DISTRICT_NAMES } from "../../constants/districts";
 import { PRICE } from "../requests/requests.schema";
 
-// Strict, like listRequestsQuerySchema: an unsupported filter must fail loudly
-// rather than be dropped.
 // Job length for slot suggestions, when the customer has no estimate.
 const durationMinutes = z
   .string()
@@ -15,6 +13,8 @@ const durationMinutes = z
   .pipe(z.number().int().min(15).max(1440))
   .default(DEFAULT_VISIT_MINUTES);
 
+// Strict, like listRequestsQuerySchema: an unsupported filter must fail loudly
+// rather than be dropped.
 export const listProvidersQuerySchema = z.strictObject({
   // Parsed from the raw string rather than coerced: coercion turns a missing
   // parameter into NaN, and the error then says "received NaN".

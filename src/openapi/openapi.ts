@@ -112,7 +112,6 @@ export const openApiDocument = {
         summary: "Liveness probe",
         description: whoCanCall("anyone", "No database, no authentication."),
         responses: {
-          // app.ts
           200: jsonResponse(
             "The server is up",
             z.object({ status: z.literal("ok") })

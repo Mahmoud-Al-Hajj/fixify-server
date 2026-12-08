@@ -32,7 +32,6 @@ async function writeUpload(
   return url;
 }
 
-// Writes each photo and returns the stored paths.
 export async function storePhotos(
   dir: string,
   photos: readonly Photo[]

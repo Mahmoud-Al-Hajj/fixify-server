@@ -34,7 +34,6 @@ app.use(requestId);
 
 app.use(express.json({ limit: "100kb" }));
 
-// Liveness probe — no DB, no auth
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok" });
 });
@@ -50,7 +49,6 @@ app.use("/notifications", notificationsRouter);
 
 app.use("/docs", docsRouter);
 
-// Unmatched route → 404 in the standard error shape
 app.use(notFoundHandler);
 
 // Central error handler — MUST be last, and MUST take four arguments

@@ -1,7 +1,6 @@
 // How a diagnosis can fail. Kept apart from gemini.ts, which loads the config
 // module, so the hedge and its tests can use these without an environment.
 
-// Thrown by gemini.ts.
 export const DIAGNOSIS_FAILURE = {
   RATE_LIMITED: "rate_limited",
   PROVIDER_ERROR: "provider_error",

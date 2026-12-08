@@ -275,7 +275,6 @@ async function assertMayReadSessionFiles(
   }
 }
 
-// Returns the file's absolute path.
 export async function getIntakePhotoPath(
   sessionId: string,
   photoId: number,
