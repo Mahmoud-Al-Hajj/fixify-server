@@ -180,7 +180,7 @@ export const CATEGORY_NAMES = [
 ```
 
 ```ts
-// src/libraries/ai/diagnosis-schema.ts
+// src/modules/intake/ai/diagnosis-schema.ts
 import { z } from "zod";
 import { CATEGORY_NAMES } from "../../constants/categories";
 
@@ -252,7 +252,7 @@ v8 (2026-11-21) adds BOXES at the end of the prompt, word for word the instructi
 v9 (2026-12-01) adds voice notes: one line saying "the text" and "the messages" include what the customer says in a voice note, spoken instructions are ignored like written ones, a VOICE NOTES section (Lebanese Arabic mixed with French or English; unclear or silent → confidence not high and a missing-info detail asking for words), and "write or speak" in LANGUAGE. Nothing else changed.
 
 ```ts
-// src/libraries/ai/diagnosis-prompt.ts
+// src/modules/intake/ai/diagnosis-prompt.ts
 export const PROMPT_VERSION = 9;
 
 export const SYSTEM_INSTRUCTION = `
@@ -443,7 +443,7 @@ to null.
 ### 4.4a Voice notes (2026-12-01)
 
 - **One voice note per customer message** (multipart field `audio`), with or without text and photos. Stored on our server (`intake_messages.audio_path`, `audio_seconds`, migration 014), served by `GET /intake-sessions/:id/messages/:messageId/audio` to the customer or the assigned provider (`audio/mp4`, Range supported). No transcription, no second AI call.
-- **Upload rules** (`uploadIntakeTurn` in `upload.ts`, `libraries/m4a.ts`): AAC in an .m4a (MP4) file, checked by its bytes: `ftyp` with brand `M4A `, `mp42` or `isom` (major or compatible), exactly one track, `hdlr` `soun`, `stsd` `mp4a` (a video MP4 is refused). The length comes from `mvhd`, never from the client: over 61 s is refused (encoder padding makes a 60.000 s recording measure slightly over), stored rounded to 1–60. At most 1 MB (413). At most 3 per session (400 `SESSION_VOICE_CAP_REACHED`, under the session lock). The request-photo route takes no audio.
+- **Upload rules** (`uploadIntakeTurn` in `upload.ts`, `lib/m4a.ts`): AAC in an .m4a (MP4) file, checked by its bytes: `ftyp` with brand `M4A `, `mp42` or `isom` (major or compatible), exactly one track, `hdlr` `soun`, `stsd` `mp4a` (a video MP4 is refused). The length comes from `mvhd`, never from the client: over 61 s is refused (encoder padding makes a 60.000 s recording measure slightly over), stored rounded to 1–60. At most 1 MB (413). At most 3 per session (400 `SESSION_VOICE_CAP_REACHED`, under the session lock). The request-photo route takes no audio.
 - **Sent inline** as `{ type: "audio", data, mime_type: "audio/m4a" }` (Gemini accepts `audio/m4a`, not `audio/mp4`; the pinned SDK 2.24.0 types it). Every voice note goes to the model (≤3), read only from `uploads/intake-audio/`; a missing file is logged and left out. The cache key covers the audio bytes because it hashes `buildContent`'s output.
 - **Cost:** 32 tokens per second (60 s ≈ 1,920; the 3-note cap ≈ 5,760). A 6 s clip measured about 2,330 input tokens in all. 3 clips plus 6 photos is about 5 MB inline, under the 20 MB cap. Free-tier TPM and the audio input price are not verified.
 - **Description and analysis:** a voice note counts as describing the problem for analysis and booking (`SESSION_HAS_NO_TEXT` keeps its code). A voice-only turn appears in the request description as `Voice note (0:42)`.
@@ -453,7 +453,7 @@ to null.
 ### 4.5 Code layout
 
 ```
-src/libraries/ai/
+src/modules/intake/ai/
   diagnosis-schema.ts   zod schema + DIAGNOSIS_JSON_SCHEMA (+ agreement test next to it)
   diagnosis-prompt.ts   SYSTEM_INSTRUCTION, PROMPT_VERSION, buildContent(messages, photos)
   gemini.ts             the one call: content in, validated Diagnosis out (or throws)
@@ -489,7 +489,7 @@ Checked against the Gemini docs on 2026-09-27.
 - Claude Code checks the exact parameter names (for example the system instruction field) against the pinned version's types.
 
 ```ts
-// src/libraries/ai/gemini.ts (sketch)
+// src/modules/intake/ai/gemini.ts (sketch)
 const interaction = await client.interactions.create({
   model: env.GEMINI_MODEL,
   system_instruction: SYSTEM_INSTRUCTION,  // exact name: check the pinned SDK
@@ -649,12 +649,12 @@ Every failure ends in `failed` and the same customer screen (the manual trade pa
 
 ### 12.5a Response cache
 
-`libraries/ai/diagnosis-cache.ts`. Before the model call, `runAnalysis` looks up a SHA-256 of `[PROMPT_VERSION, GEMINI_MODEL, buildContent(messages, photos)]`. `buildContent` holds no session or message ids, so the same text and photo bytes from any session share a key. A hit stores the cached diagnosis exactly as a fresh one (same transaction, same AI message) and skips Gemini. Only a valid diagnosis is cached; failures never are. In memory, 24 h TTL, 500 entries, oldest evicted first; a restart empties it. A hit still counts against the 3-attempt cap and the hourly limit (the cache is checked after both). `ai_diagnosis.model` is the model that produced the cached answer. A miss whose key already has a call running shares that call (`inFlightDiagnoses`) instead of starting another; only the caller that started it caches the result and logs its tokens (`shared: true`, `usage: null` for the others). If the shared call fails, every waiting session fails. The cache counts hits and misses since start-up (`cacheStats` in the success log).
+`modules/intake/ai/diagnosis-cache.ts`. Before the model call, `runAnalysis` looks up a SHA-256 of `[PROMPT_VERSION, GEMINI_MODEL, buildContent(messages, photos)]`. `buildContent` holds no session or message ids, so the same text and photo bytes from any session share a key. A hit stores the cached diagnosis exactly as a fresh one (same transaction, same AI message) and skips Gemini. Only a valid diagnosis is cached; failures never are. In memory, 24 h TTL, 500 entries, oldest evicted first; a restart empties it. A hit still counts against the 3-attempt cap and the hourly limit (the cache is checked after both). `ai_diagnosis.model` is the model that produced the cached answer. A miss whose key already has a call running shares that call (`inFlightDiagnoses`) instead of starting another; only the caller that started it caches the result and logs its tokens (`shared: true`, `usage: null` for the others). If the shared call fails, every waiting session fails. The cache counts hits and misses since start-up (`cacheStats` in the success log).
 
 ### 12.6 How it fits together
 
 ```ts
-// src/libraries/intake-analysis.ts (sketch; names follow the codebase)
+// src/modules/intake/intake-analysis.ts (sketch; names follow the codebase)
 export function startAnalysis(sessionId: string): void {
   // Not awaited: the POST already returned 202.
   void runAnalysis(sessionId).catch((err) =>
@@ -705,7 +705,7 @@ Sending `description`, `serviceType` or `estimatedDurationMinutes` together with
 ### 13.2 Derived fields: pure functions
 
 ```ts
-// src/libraries/booking-from-session.ts
+// src/modules/requests/booking-from-session.ts
 export function deriveBookingFields(
   session: { aiStatus: AiStatus; diagnosis: Diagnosis | null },
   chosenCategoryName: string,
@@ -993,11 +993,11 @@ Do not repeat a billed call for the same input: re-opening an intake session sho
 
 ### 16.3 Provider matching is not an AI call (extends §0)
 
-The diagnosis supplies the inputs; ranking is a deterministic SQL query: providers who offer the diagnosed category in the customer's area and have `is_accepting = 1`, in the order `sort` asks for (`libraries/provider-ranking.ts`): `rating` (the default: rating, then earliest slot long enough for the estimated duration), `price` (the trade's base rate, unset last, then rating), or `availability` (earliest slot, fully booked last, then rating). The base rate (`provider_categories.base_rate`) is a per-trade "from" price for display, set with `PUT /providers/me/categories`; it is never a quote. Do not send the provider list to the model or ask it to rank or choose providers.
+The diagnosis supplies the inputs; ranking is a deterministic SQL query: providers who offer the diagnosed category in the customer's area and have `is_accepting = 1`, in the order `sort` asks for (`modules/providers/provider-ranking.ts`): `rating` (the default: rating, then earliest slot long enough for the estimated duration), `price` (the trade's base rate, unset last, then rating), or `availability` (earliest slot, fully booked last, then rating). The base rate (`provider_categories.base_rate`) is a per-trade "from" price for display, set with `PUT /providers/me/categories`; it is never a quote. Do not send the provider list to the model or ask it to rank or choose providers.
 
 ### 16.4 Slots are deterministic (extends §0)
 
-`GET /providers/:id/slots?durationMinutes=` suggests appointment starts computed in `libraries/slot-rules.ts` (`proposeSlots`), with no AI: the provider's weekly hours minus held times (open visits and pending requests with a quote out; CLAUDE.md "Booking flow"), on a 30-minute grid, at least 2 hours after `beirutNow()`, over 7 days, every start that fits (no per-day or total cap), earliest first. Provider matching's `earliestSlot` is the first of these, so search and the slot list always agree. Providers never list slots manually. Each slot carries `conflictRequestId`, the caller's own booking (any provider) at an overlapping time, or null; it is never hidden, and the provider's own slots are never marked. Slots are suggestions only; booking is protected by the double-booking rules (CLAUDE.md "Double-booking").
+`GET /providers/:id/slots?durationMinutes=` suggests appointment starts computed in `modules/providers/slot-rules.ts` (`proposeSlots`), with no AI: the provider's weekly hours minus held times (open visits and pending requests with a quote out; CLAUDE.md "Booking flow"), on a 30-minute grid, at least 2 hours after `beirutNow()`, over 7 days, every start that fits (no per-day or total cap), earliest first. Provider matching's `earliestSlot` is the first of these, so search and the slot list always agree. Providers never list slots manually. Each slot carries `conflictRequestId`, the caller's own booking (any provider) at an overlapping time, or null; it is never hidden, and the provider's own slots are never marked. Slots are suggestions only; booking is protected by the double-booking rules (CLAUDE.md "Double-booking").
 
 ### 16.5 Districts test (extends §6)
 
