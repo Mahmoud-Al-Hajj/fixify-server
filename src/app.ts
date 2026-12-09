@@ -5,15 +5,15 @@ import { env } from "./config/env";
 import { requestId } from "./middlewares/request-id";
 import { notFoundHandler } from "./middlewares/not-found";
 import { errorHandler } from "./middlewares/error-handler";
-import { categoriesRouter } from "./routes/categories";
-import { districtsRouter } from "./routes/districts";
-import { authRouter } from "./routes/auth";
-import { requestsRouter } from "./routes/requests";
-import { providersRouter } from "./routes/providers";
-import { usersRouter } from "./routes/users";
-import { intakeRouter } from "./routes/intake";
-import { notificationsRouter } from "./routes/notifications";
-import { docsRouter } from "./routes/docs";
+import { categoriesRouter } from "./modules/categories/categories.routes";
+import { districtsRouter } from "./modules/districts/districts.routes";
+import { authRouter } from "./modules/auth/auth.routes";
+import { requestsRouter } from "./modules/requests/requests.routes";
+import { providersRouter } from "./modules/providers/providers.routes";
+import { usersRouter } from "./modules/users/users.routes";
+import { intakeRouter } from "./modules/intake/intake.routes";
+import { notificationsRouter } from "./modules/notifications/notifications.routes";
+import { docsRouter } from "./openapi/docs.routes";
 
 export const app = express();
 
@@ -34,7 +34,6 @@ app.use(requestId);
 
 app.use(express.json({ limit: "100kb" }));
 
-// Liveness probe — no DB, no auth
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok" });
 });
@@ -50,7 +49,6 @@ app.use("/notifications", notificationsRouter);
 
 app.use("/docs", docsRouter);
 
-// Unmatched route → 404 in the standard error shape
 app.use(notFoundHandler);
 
 // Central error handler — MUST be last, and MUST take four arguments

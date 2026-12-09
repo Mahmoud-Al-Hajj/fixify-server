@@ -24,11 +24,11 @@ import { MESSAGE_SENDER } from "../src/constants/message-sender";
 import {
   PROMPT_VERSION,
   SYSTEM_INSTRUCTION,
-} from "../src/libraries/ai/diagnosis-prompt";
+} from "../src/modules/intake/ai/diagnosis-prompt";
 import {
   isDrawableBox,
   type Diagnosis,
-} from "../src/libraries/ai/diagnosis-schema";
+} from "../src/modules/intake/ai/diagnosis-schema";
 import {
   diagnose,
   THINKING_LEVELS,
@@ -36,13 +36,13 @@ import {
   DEFAULT_MAX_OUTPUT_TOKENS,
   type DiagnoseOverrides,
   type DiagnosisInput,
-} from "../src/libraries/ai/gemini";
+} from "../src/modules/intake/ai/gemini";
 import {
   DIAGNOSIS_FAILURE,
   DiagnosisError,
   type DiagnosisFailureDetails,
   type TokenUsage,
-} from "../src/libraries/ai/diagnosis-failure";
+} from "../src/modules/intake/ai/diagnosis-failure";
 import { CASES, type DiagnosisCase } from "../fixtures/diagnosis/cases";
 
 const DEFAULT_PAUSE_SECONDS = 4;

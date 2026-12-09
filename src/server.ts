@@ -1,9 +1,9 @@
 import { env } from "./config/env";
-import { assertDbReachable, assertDbClockIsBeirut } from "./models-db/pool";
-import { assertCategoriesMatchConstants } from "./models-db/categories";
-import { failPendingAnalyses } from "./models-db/intake";
-import { beirutNow } from "./models-db/format-datetime";
-import { expirePendingRequests } from "./libraries/requests";
+import { assertDbReachable, assertDbClockIsBeirut } from "./db/pool";
+import { assertCategoriesMatchConstants } from "./modules/categories/categories.model";
+import { failPendingAnalyses } from "./modules/intake/intake.model";
+import { beirutNow } from "./lib/format-datetime";
+import { expirePendingRequests } from "./modules/requests/requests.service";
 import { EXPIRY_SWEEP_MINUTES } from "./constants/booking";
 import { app } from "./app";
 import { logger } from "./config/logger";

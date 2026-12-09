@@ -3,7 +3,7 @@ import type { ServiceType } from "../../src/constants/service-type";
 import type {
   Confidence,
   MissingInfoKind,
-} from "../../src/libraries/ai/diagnosis-schema";
+} from "../../src/modules/intake/ai/diagnosis-schema";
 
 // Replay cases for the intake diagnosis (docs/ai-plan.md §14.3). Photo names
 // are files in fixtures/diagnosis/photos/, voice notes (AAC .m4a, recorded on

@@ -31,7 +31,7 @@ import { VISIT_STATUS } from "../src/constants/visit-status";
 import { ERROR_CODE } from "../src/constants/errors";
 import { CANCEL_REASON } from "../src/constants/cancel-reason";
 import { REJECT_REASON } from "../src/constants/reject-reason";
-import { beirutNow, formatWallClock } from "../src/models-db/format-datetime";
+import { beirutNow, formatWallClock } from "../src/lib/format-datetime";
 import { JOB_EVENT_TYPE } from "../src/constants/job-event-type";
 
 const PORT = 3101;

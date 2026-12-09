@@ -93,14 +93,18 @@ src/
   server.ts          startup checks (DB reachable, clock, categories), then listen
   app.ts             middleware and routers
   config/            env (typed, fails loudly), logger
-  routes/            path -> middleware -> controller; *.schema.ts = zod input schemas
-  controllers/       read validated input, call one service, shape the response
-  libraries/         the service layer: business rules, transactions, authorisation
-    ai/              the Gemini call, prompt, diagnosis schema, cache, hedge
-  models-db/         SQL only (mysql2), row -> domain object
+  modules/<domain>/  one folder per domain, the layer in the file suffix:
+    *.routes.ts      path -> middleware -> controller
+    *.schema.ts      zod input schemas
+    *.controller.ts  read validated input, call one service, shape the response
+    *.service.ts     business rules, transactions, authorisation (also *-rules.ts)
+    *.model.ts       SQL only (mysql2), row -> domain object
+    intake/ai/       the Gemini call, prompt, diagnosis schema, cache, hedge
+  db/                the mysql2 pool and withTransaction
+  lib/               shared helpers: wall-clock time, photo files, m4a, test env
   constants/         enums shared with the schema's CHECK constraints, errors
   middlewares/       auth, validation, uploads, rate limits, errors
-  docs/              the OpenAPI spec, built from the zod schemas
+  openapi/           the OpenAPI spec, built from the zod schemas
 schema.sql           the full current schema (authoritative)
 migrations/          numbered changes for an existing database
 scripts/             seed, smoke run, AI replay
@@ -108,9 +112,9 @@ fixtures/diagnosis/  AI test cases and photos
 uploads/             stored photos (gitignored)
 ```
 
-Dependencies point down only: routes -> controllers -> services
-(`libraries/`) -> models (`models-db/`) -> MySQL. Services never see Express;
-SQL never leaves `models-db/`.
+Dependencies point down only: routes -> controllers -> services -> models
+(`*.model.ts`) -> MySQL. Services never see Express; SQL never leaves the
+`*.model.ts` files and `db/pool.ts`.
 
 ## Where to read more
 

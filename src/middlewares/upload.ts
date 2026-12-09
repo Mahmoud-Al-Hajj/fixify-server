@@ -1,8 +1,8 @@
 import multer from "multer";
 import type { Request, Response, NextFunction } from "express";
 import { ValidationError } from "../constants/errors";
-import type { Photo, VoiceNote } from "../libraries/photo-files";
-import { readM4aSeconds } from "../libraries/m4a";
+import type { Photo, VoiceNote } from "../lib/photo-files";
+import { readM4aSeconds } from "../lib/m4a";
 
 export const MAX_PHOTOS = 5;
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;

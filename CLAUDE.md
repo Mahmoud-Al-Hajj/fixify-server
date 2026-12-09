@@ -41,17 +41,28 @@ and the constraints in agreement.
 
 ### Folders
 
-| Layer                       | Folder             |
-| --------------------------- | ------------------ |
-| Middleware                  | `src/middlewares/` |
-| Routes                      | `src/routes/`      |
-| Controllers                 | `src/controllers/` |
-| Services                    | `src/libraries/`   |
-| Model                       | `src/models-db/`   |
-| Config                      | `src/config/`      |
-| Domain types, errors, enums | `src/constants/`   |
+Code is grouped by domain under `src/modules/<domain>/`; inside a domain, the
+file suffix names the layer.
 
-`src/libraries/` is the service layer — the names are interchangeable in this codebase.
+| Layer                       | Where                                                   |
+| --------------------------- | ------------------------------------------------------- |
+| Middleware                  | `src/middlewares/`                                      |
+| Routes                      | `src/modules/<domain>/<domain>.routes.ts`               |
+| Input schemas (zod)         | `src/modules/<domain>/<domain>.schema.ts`               |
+| Controllers                 | `src/modules/<domain>/<domain>.controller.ts`           |
+| Services                    | `src/modules/<domain>/<domain>.service.ts`, `*-rules.ts` and the other plain modules in a domain |
+| Model                       | `src/modules/<domain>/<domain>.model.ts`                |
+| DB pool, transactions       | `src/db/pool.ts`                                        |
+| Shared helpers              | `src/lib/` (wall-clock time, photo files, m4a, test env) |
+| OpenAPI spec                | `src/openapi/`                                          |
+| Config                      | `src/config/`                                           |
+| Domain types, errors, enums | `src/constants/`                                        |
+
+Domains: `auth`, `users`, `categories`, `districts`, `providers`, `intake` (with
+`ai/`), `notifications`, `job-events`, `requests`, `quotes`, `visits`,
+`request-items`, `request-photos`, `reviews`. Quotes, visits, items, photos and
+reviews have no router of their own; their endpoints are on the requests router.
+Services were once called libraries (`src/libraries/`); older documents use that name.
 
 ---
 
@@ -94,7 +105,7 @@ transaction, so a job never has more than one open visit.
 **Job event — an append-only record of every meaningful action.** Powers three features:
 the booking timeline, the audit trail, and the notification feed. Never updated, never
 deleted. Payloads never leave the server as stored: both reads use the public event view
-in `libraries/event-entries.ts` (`PUBLIC_DETAILS`, a whitelist per event type; `actor`
+in `modules/job-events/event-entries.ts` (`PUBLIC_DETAILS`, a whitelist per event type; `actor`
 is a role, never a user id, and null when the account is gone or the server acted, as in
 `request_expired`). `GET /requests/:id/timeline` is either party's history,
 oldest first. `GET /notifications` is the newest 50 events on the user's requests made by
@@ -190,7 +201,7 @@ before its earliest open visit starts until that visit's `scheduled_end` (closed
 the cutoff): 409 `CANCEL_WINDOW_CLOSED`, `details: { closesAt, reopensAt }`. Reason `other`
 with a note still cancels, as a late cancel (`late: true`). Before the window, and after a
 missed visit's end, the cancel is free; `pending` and `in_progress` jobs have no window. The
-rule is pure (`libraries/cancel-rules.ts`, `now` passed in) and runs inside the cancel
+rule is pure (`modules/requests/cancel-rules.ts`, `now` passed in) and runs inside the cancel
 transaction after `lockRequestForUpdate`, on the open visits read there, so a racing
 reschedule accept (which locks the request row first) cannot slip past it. Inside the same
 window no new time may be proposed for that visit (below). `GET /requests` and
@@ -201,7 +212,7 @@ so the client compares times and keeps no 3-hour constant of its own.
 provider in the same category, to have it put right: the most recently completed one,
 completed less than `RETURN_VISIT_WINDOW_HOURS` (24) ago, with no return visit to it
 `pending`, `scheduled` or `in_progress` (no fallback to an older job). The rule is pure
-(`pickReturnMatch`, `libraries/return-visit-rules.ts`). `GET /requests/return-match` asks it
+(`pickReturnMatch`, `modules/requests/return-visit-rules.ts`). `GET /requests/return-match` asks it
 before booking; `POST /requests` with `isReturnVisit: true` asks it again after
 `lockBookingParties` and, on a match, sets `requests.return_of_request_id` (migration 013,
 permanent); no match books a normal request without an error. The link shows as
@@ -210,7 +221,7 @@ reads, and `returnOfRequestId` in the `request_created` payload (no separate eve
 return visit is not a follow-up visit (`POST /requests/:id/visits`): it is a new request.
 
 A return visit is quoted free (`0`) or strictly below its original's final `price`, first
-quote and revision alike (`assertQuotePrice`, `libraries/quote-rules.ts`, integer cents from
+quote and revision alike (`assertQuotePrice`, `modules/quotes/quote-rules.ts`, integer cents from
 the digits, never a float): 400 `RETURN_VISIT_PRICE`, `details: { cap }` otherwise. The cap
 holds after the 24 hours (the link is permanent), and a chain only gets stricter: a cap of
 `0.00` allows only `0`. A normal request is refused at `0` (400 `VALIDATION_FAILED`, checked
@@ -222,7 +233,7 @@ of at most 300); a normal request takes no reason (400). The `request_rejected` 
 
 **Expiry.** A `pending` request whose `requested_start` passed more than 24 hours ago
 (`PENDING_EXPIRY_HOURS`) is cancelled by the server: `expirePendingRequests`
-(`libraries/requests.ts`), run from `server.ts` on start and then every 15 minutes. It is
+(`modules/requests/requests.service.ts`), run from `server.ts` on start and then every 15 minutes. It is
 the cancel transition with no actor: a `request_expired` event with no actor and no
 payload, in both parties' feeds. There is no `expired` status. The 24 hours count from
 `requested_start`, never from either party's last action, so no action keeps a dead request
@@ -259,7 +270,7 @@ Starting a job moves the visit straight from `SCHEDULED` to `IN_PROGRESS`. On a 
 `in_progress` (a follow-up is scheduled), start moves that next visit instead and writes
 another `request_started` event with its `visitId`; the job status does not change. Either
 start is refused (409 `CONFLICT`) more than 24 hours before the visit's `scheduled_start`
-(`assertStartNotTooEarly`, `libraries/visit-rules.ts`); to start earlier the provider
+(`assertStartNotTooEarly`, `modules/visits/visit-rules.ts`); to start earlier the provider
 proposes a new time. A late start is always allowed. `EN_ROUTE`
 ("On my way") is a Phase 4 addition to be layered on top of this later; nothing moves a
 visit into it yet, and nothing is designed around it. Cancelling a request cancels every
@@ -284,7 +295,7 @@ acting (`customerClashRefusal`); the provider is told only that the customer has
 booking. Propose checks without a lock (advice); accept checks under the locks, so an older
 proposal that has since become a clash is refused. A follow-up visit (provider-only) does
 not check the customer. The rules are `assertRescheduleAction`
-(`libraries/visit-rules.ts`).
+(`modules/visits/visit-rules.ts`).
 
 Visits are the source of truth for appointment times. `requests.requested_start` keeps the
 last time the customer chose before the quote was accepted and is not updated when the first
@@ -470,7 +481,8 @@ options laid out.
 - **Parameterised queries only.** No string concatenation or template literals building SQL
   with values in them, ever, including for `LIMIT`, `ORDER BY`, and dynamic filters. Build
   dynamic clauses from a whitelist of known-safe fragments, never from request input.
-- All SQL lives in the model layer. A `SELECT` outside `src/models-db/` is a bug.
+- All SQL lives in the model layer. A `SELECT` outside a `*.model.ts` file or
+  `src/db/pool.ts` is a bug.
 - Never `SELECT *`. Name the columns, so a schema change surfaces at the call site.
 - Multi-statement writes that must succeed or fail together run in a transaction, with the
   connection passed explicitly. Do not rely on ambient state.
@@ -491,7 +503,7 @@ options laid out.
   with `UTC_TIMESTAMP(3)` in SQL, never with `NOW()`.
 - Build booking times only with the existing helpers: `beirutNow()` for "now",
   `wallClockToDate()` for a value read from a column, and `Date.UTC(...)` from wall-clock
-  digits for input (as `localDateTime` in `routes/requests.schema.ts` does). Never
+  digits for input (as `localDateTime` in `modules/requests/requests.schema.ts` does). Never
   `new Date()` or `new Date(string)` for a booking time — both depend on the machine's
   time zone.
 - The pool sets `timezone: "Z"` and `dateStrings: true`. Writes encode a Date through its
@@ -570,7 +582,7 @@ Two layers, both required:
    holds the provider's time (`assertProviderTimeFree`): an open visit overlapping the new
    `[start, end)` (a visit being moved is excluded) or a pending request with a quote out
    (the request being accepted is excluded), and insert or move the visit. All three go
-   through `reserveSlot` (`libraries/slot-reservation.ts`). Every booking and every first quote for a provider takes the same lock
+   through `reserveSlot` (`modules/visits/slot-reservation.ts`). Every booking and every first quote for a provider takes the same lock
    first, so the check cannot race. No consistent (plain) read may come before the lock:
    InnoDB takes the snapshot at the first consistent read, so a read before the lock could
    miss a visit committed while waiting. A locking read such as `lockRequestForUpdate` may
@@ -593,7 +605,7 @@ either layer.
 **Creation-time guard.** `createRequest`, `createRequestFromSession` and
 `changeRequestedStart` take `lockBookingParties` (the customer's `users` row, then the
 provider) before their first plain read, then call `assertRequestTimeFree`
-(`libraries/slot-reservation.ts`): `findCustomerTimeConflict` (this customer's pending
+(`modules/visits/slot-reservation.ts`): `findCustomerTimeConflict` (this customer's pending
 requests and open visits, any provider; `CUSTOMER_TIME_CONFLICT` with the request's id),
 then `assertProviderTimeFree` (`SLOT_HELD`). A request with no estimate counts 60 minutes;
 the request being moved is excluded. Never retried by the server. The customer lock
@@ -685,7 +697,7 @@ For both:
 
 Voice notes follow the same rules: one per customer intake message, on
 `intake_messages.audio_path` (never in a photo table), AAC .m4a checked by its bytes and
-its length measured by the server (`libraries/m4a.ts`), at most 3 per session, readable
+its length measured by the server (`lib/m4a.ts`), at most 3 per session, readable
 only by the session's customer and the assigned provider (`docs/ai-plan.md` §4.4a).
 
 ---
@@ -772,10 +784,10 @@ Every line written ships as-is.
 Seed scripts are the one exception, and only under `scripts/`, never reachable from a
 route. Demo data for the presentation belongs there.
 
-The request state machine, the quote rules (`libraries/quote-rules.ts`) and the
-reschedule and early-start rules (`libraries/visit-rules.ts`) are expected to have unit tests, and so are
-slot generation and `fitsWorkingHours` (`libraries/slot-rules.ts`), the search order
-(`sortMatches`, `libraries/provider-ranking.ts`) and the booking-from-session derivations
+The request state machine, the quote rules (`modules/quotes/quote-rules.ts`) and the
+reschedule and early-start rules (`modules/visits/visit-rules.ts`) are expected to have unit tests, and so are
+slot generation and `fitsWorkingHours` (`modules/providers/slot-rules.ts`), the search order
+(`sortMatches`, `modules/providers/provider-ranking.ts`) and the booking-from-session derivations
 (`deriveBookingFields`, `buildDescription`). Other test suites are added on request, not
 by default.
 

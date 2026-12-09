@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
-import { verifyAccessToken } from "../libraries/jwt";
+import { verifyAccessToken } from "../modules/auth/jwt";
 import { UnauthorizedError } from "../constants/errors";
 
 export function authenticate(
