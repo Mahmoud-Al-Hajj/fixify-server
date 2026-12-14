@@ -126,3 +126,8 @@ graphify-out/
 # Diagnosis replay runs (raw model output; docs/ai-plan.md §14.4)
 fixtures/diagnosis/runs/
 brag-output/
+
+# Private notes (kept locally, not published)
+CLAUDE.md
+Capstone_Proposal_*.md
+docs/**/*.md
