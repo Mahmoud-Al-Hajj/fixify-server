@@ -84,7 +84,7 @@ Production: `npm run build`, then `npm start` (runs `dist/server.js`).
 | `npm run lint` | `tsc` for the app and the scripts, then `prettier --check` |
 | `npm test` | unit tests (`src/**/*.test.ts`): state machine, quote and reschedule rules, slots, ranking, booking derivations, AI schema and prompt, OpenAPI spec |
 | `npm run smoke` | starts its own server on a scratch database `fixify_verify` (built like `fixify` above, schema and seed) and walks the whole booking journey over HTTP, about 150 steps. AI off; `-- --live-ai` makes 1-2 real Gemini calls |
-| `npm run replay` | runs the AI prompt against the fixture cases in `fixtures/diagnosis/` with live Gemini calls; see `docs/ai-plan.md` §14 |
+| `npm run replay` | runs the AI prompt against the fixture cases in `fixtures/diagnosis/` with live Gemini calls |
 
 ## Layout
 
@@ -121,7 +121,4 @@ Dependencies point down only: routes -> controllers -> services -> models
 | Document | For |
 |---|---|
 | `schema.sql` | the data model and its constraints: the source of truth |
-| `CLAUDE.md` | architecture, domain model, request and visit lifecycles, transaction and locking rules, what is out of scope. Written as working rules for the AI coding assistant used on this project; it is also the most complete design document |
-| `docs/ai-plan.md` | the AI intake: diagnosis contract, prompt (with its version history), failure handling, booking from a session, replay test results |
 | `/docs` (running server) | every endpoint, request and response |
-| `docs/archive/` | earlier documents kept for the record (original spec, demo notes); not kept up to date |
